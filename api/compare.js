@@ -1,10 +1,5 @@
-
-// UPC Comparison Check - Diagnostic Version
+// UPC Comparison Check - Updated Diagnostic Version
 // Vercel serverless function: /api/compare
-//
-// Diagnostic purpose:
-// Inspect the actual HTML returned by retailers and identify
-// why product-specific UPC/EAN/GTIN values are not being extracted.
 
 const MAX_BYTES = 5000000;
 const TIMEOUT_MS = 20000;
@@ -171,7 +166,7 @@ function extractJsonLd(html) {
         }
       }
     } catch (error) {
-      // Invalid JSON-LD is recorded by diagnostics separately.
+      // Invalid JSON-LD is ignored.
     }
   }
 
@@ -276,7 +271,6 @@ function extractEmbeddedJson(html) {
       // Some retailer scripts are JavaScript rather than pure JSON.
     }
 
-    // Inspect simple embedded product objects.
     const objectPattern = /\{[^{}]{1,12000}\}/g;
     const identityPattern =
       /["'](?:name|title|product_name|productName|tcin|asin|product_id|productId)["']\s*:/i;
@@ -320,8 +314,6 @@ function extractProductLabels(html) {
     /<main\b[^>]*>[\s\S]*?<\/main>/i
   );
 
-  // Use the main product content when available.
-  // Otherwise, inspect the complete HTML for diagnostic purposes.
   const content = mainMatch ? mainMatch[0] : html;
 
   const cleaned = content
@@ -407,7 +399,7 @@ function diagnoseHtml(html, response, finalUrl, truncated) {
   }
 
   const challengeDetected =
-    /captcha|robot check|automated access|access denied|unusual traffic|verify you are human|request blocked|temporarily blocked/i.test(
+    /captcha|robot check|automated access|access denied|unusual traffic|verify you are human|request blocked|temporarily blocked|<title[^>]*>[^<]*(?:robot|captcha|access denied)[^<]*<\/title>/i.test(
       html.slice(0, 500000)
     );
 
@@ -447,6 +439,85 @@ function diagnoseHtml(html, response, finalUrl, truncated) {
 }
 
 // --------------------------------------------------
+// RETAILER-SPECIFIC PRODUCT BARCODE EXTRACTION
+// --------------------------------------------------
+
+function htmlToText(value) {
+  return String(value || "")
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&#160;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;/gi, "'")
+    .replace(/&#x0*27;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Amazon commonly renders product details as a table row:
+// <tr><th>UPC</th><td>012345678905</td></tr>
+// Only accept the value in the cell paired with an exact UPC heading.
+function extractAmazonUpcTable(html) {
+  const found = [];
+  const rowPattern = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+  let rowMatch;
+
+  while ((rowMatch = rowPattern.exec(html)) !== null) {
+    const row = rowMatch[1];
+    const headingMatch = row.match(/<th\b[^>]*>([\s\S]*?)<\/th>/i);
+    const valueMatch = row.match(/<td\b[^>]*>([\s\S]*?)<\/td>/i);
+
+    if (!headingMatch || !valueMatch) continue;
+
+    const heading = htmlToText(headingMatch[1])
+      .replace(/[:：]\s*$/, "")
+      .trim()
+      .toUpperCase();
+
+    if (heading !== "UPC") continue;
+
+    const value = htmlToText(valueMatch[1]);
+    addIdentifier(found, value, "UPC", "Amazon product-details table");
+  }
+
+  return found;
+}
+
+// Target embeds its product barcode as an exact primary_barcode property.
+// Require nearby product-record context so unrelated examples in scripts
+// are not treated as the current product's barcode.
+function extractTargetPrimaryBarcode(html) {
+  const found = [];
+  const fieldPattern =
+    /["']primary_barcode["']\s*:\s*["']([0-9][0-9\s-]{6,18}[0-9])["']/gi;
+  let match;
+
+  while ((match = fieldPattern.exec(html)) !== null) {
+    const start = Math.max(0, match.index - 1800);
+    const end = Math.min(html.length, match.index + match[0].length + 1800);
+    const context = html.slice(start, end);
+
+    const hasProductContext =
+      /"?(?:tcin|product_classification|primary_brand|product_title|product_name|title|name)"?\s*:/i
+        .test(context);
+
+    if (!hasProductContext) continue;
+
+    addIdentifier(
+      found,
+      match[1],
+      "PRIMARY_BARCODE",
+      "Target product primary_barcode field"
+    );
+  }
+
+  return found;
+}
+
+// --------------------------------------------------
 // COMBINED EXTRACTION
 // --------------------------------------------------
 
@@ -454,7 +525,9 @@ function extractIdentifiers(html) {
   const all = [
     ...extractJsonLd(html),
     ...extractEmbeddedJson(html),
-    ...extractProductLabels(html)
+    ...extractProductLabels(html),
+    ...extractAmazonUpcTable(html),
+    ...extractTargetPrimaryBarcode(html)
   ];
 
   const unique = new Map();
