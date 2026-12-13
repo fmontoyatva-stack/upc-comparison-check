@@ -2,12 +2,9 @@
 // UPC Comparison Check
 // Vercel serverless function: /api/compare
 //
-// Supported barcode field names:
-// UPC, EAB, GTIN, GTIN12, GTIN13,
+// Supported barcode fields:
+// UPC, EAN, GTIN, GTIN12, GTIN13,
 // BARCODE, PRIMARY_BARCODE
-//
-// Extraction is restricted to product-related data.
-// General page text and unrelated recommendations are not scanned.
 
 const MAX_BYTES = 5000000;
 const TIMEOUT_MS = 15000;
@@ -17,7 +14,7 @@ const USER_AGENT =
 
 const FIELDS = [
   "UPC",
-  "EAB",
+  "EAN",
   "GTIN",
   "GTIN12",
   "GTIN13",
@@ -185,7 +182,6 @@ function extractJsonLd(html) {
   return found;
 }
 
-// Find product-specific records in embedded JSON.
 function extractProductRecords(data, found, depth = 0) {
   if (
     depth > 18 ||
@@ -279,7 +275,6 @@ function extractEmbeddedJson(html) {
 
     if (!body || body.length > 3000000) continue;
 
-    // First attempt: parse valid JSON.
     try {
       const data = JSON.parse(body);
       extractProductRecords(data, found);
@@ -287,8 +282,6 @@ function extractEmbeddedJson(html) {
       // Retailer scripts may contain JavaScript wrappers.
     }
 
-    // Second attempt: find field/value pairs in product-like
-    // records containing an identity field.
     const identityPattern =
       /["'](?:name|title|product_name|productName|tcin|asin|product_id|productId)["']\s*:/i;
 
@@ -319,7 +312,6 @@ function extractEmbeddedJson(html) {
   return found;
 }
 
-// Product microdata.
 function extractMicrodata(html) {
   const found = [];
   const stack = [];
@@ -394,8 +386,6 @@ function extractMicrodata(html) {
   return found;
 }
 
-// Scan narrowly identified product-data areas for explicitly
-// labeled identifiers. Does not scan the whole visible page.
 function extractProductLabels(html) {
   const found = [];
 
@@ -419,7 +409,7 @@ function extractProductLabels(html) {
         .replace(/\s+/g, " ");
 
       const labelPattern =
-        /\b(UPC|EAB|GTIN(?:12|13)?|BARCODE|PRIMARY_BARCODE)\b\s*(?:number|code)?\s*[:#=]\s*([0-9][0-9\s-]{6,18}[0-9])/gi;
+        /\b(UPC|EAN|GTIN(?:12|13)?|BARCODE|PRIMARY_BARCODE)\b\s*(?:number|code)?\s*[:#=]\s*([0-9][0-9\s-]{6,18}[0-9])/gi;
 
       let match;
 
@@ -557,6 +547,7 @@ async function inspect(url) {
 
     const html = new TextDecoder().decode(bytes);
     const identifiers = extractIdentifiers(html);
+
     const upcs = [
       ...new Set(identifiers.map(item => item.value))
     ];
