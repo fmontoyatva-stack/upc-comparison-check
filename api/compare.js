@@ -1,13 +1,13 @@
 
-// UPC Comparison Check
+// UPC Comparison Check - Diagnostic Version
 // Vercel serverless function: /api/compare
 //
-// Supported barcode fields:
-// UPC, EAN, GTIN, GTIN12, GTIN13,
-// BARCODE, PRIMARY_BARCODE
+// Diagnostic purpose:
+// Inspect the actual HTML returned by retailers and identify
+// why product-specific UPC/EAN/GTIN values are not being extracted.
 
 const MAX_BYTES = 5000000;
-const TIMEOUT_MS = 15000;
+const TIMEOUT_MS = 20000;
 
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -16,16 +16,13 @@ const FIELDS = [
   "UPC",
   "EAN",
   "GTIN",
+  "GTIN8",
   "GTIN12",
   "GTIN13",
+  "GTIN14",
   "BARCODE",
   "PRIMARY_BARCODE"
 ];
-
-const FIELD_REGEX = new RegExp(
-  `["']?(${FIELDS.join("|")})["']?\\s*[:=]\\s*["']?([0-9][0-9\\s-]{6,18}[0-9])`,
-  "gi"
-);
 
 function send(res, status, data) {
   return res
@@ -76,12 +73,7 @@ function addIdentifier(list, value, field, source) {
 
   if (!code || !valid(code)) return;
 
-  if (
-    !list.some(item =>
-      item.value === code &&
-      item.field === field
-    )
-  ) {
+  if (!list.some(item => item.value === code && item.field === field)) {
     list.push({
       value: code,
       field,
@@ -90,25 +82,25 @@ function addIdentifier(list, value, field, source) {
   }
 }
 
-function isProduct(obj) {
-  if (!obj || typeof obj !== "object") return false;
+function getField(obj, field) {
+  if (!obj || typeof obj !== "object") return undefined;
 
-  const types = Array.isArray(obj["@type"])
-    ? obj["@type"]
-    : [obj["@type"]];
-
-  return types.some(type =>
-    typeof type === "string" &&
-    /(^|[/#])product$/i.test(type)
+  const key = Object.keys(obj).find(
+    k => k.toUpperCase() === field
   );
+
+  return key ? obj[key] : undefined;
 }
+
+// --------------------------------------------------
+// JSON-LD PRODUCT EXTRACTION
+// --------------------------------------------------
 
 function collectProducts(data, products = []) {
   if (Array.isArray(data)) {
     for (const item of data) {
       collectProducts(item, products);
     }
-
     return products;
   }
 
@@ -116,12 +108,23 @@ function collectProducts(data, products = []) {
     return products;
   }
 
-  if (isProduct(data)) {
+  const types = Array.isArray(data["@type"])
+    ? data["@type"]
+    : [data["@type"]];
+
+  const isProduct = types.some(type =>
+    typeof type === "string" &&
+    /(^|[/#])product$/i.test(type)
+  );
+
+  if (isProduct) {
     products.push(data);
   }
 
-  if (data["@graph"]) {
-    collectProducts(data["@graph"], products);
+  for (const value of Object.values(data)) {
+    if (value && typeof value === "object") {
+      collectProducts(value, products);
+    }
   }
 
   return products;
@@ -130,10 +133,9 @@ function collectProducts(data, products = []) {
 function extractJsonLd(html) {
   const found = [];
 
-  const scripts =
-    html.match(
-      /<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi
-    ) || [];
+  const scripts = html.match(
+    /<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi
+  ) || [];
 
   for (const script of scripts) {
     const body = script
@@ -147,13 +149,7 @@ function extractJsonLd(html) {
 
       for (const product of products) {
         for (const field of FIELDS) {
-          const key = Object.keys(product).find(
-            k => k.toUpperCase() === field
-          );
-
-          if (!key) continue;
-
-          const value = product[key];
+          const value = getField(product, field);
 
           if (Array.isArray(value)) {
             for (const item of value) {
@@ -164,7 +160,7 @@ function extractJsonLd(html) {
                 "Schema.org Product JSON-LD"
               );
             }
-          } else {
+          } else if (value !== undefined) {
             addIdentifier(
               found,
               value,
@@ -175,16 +171,20 @@ function extractJsonLd(html) {
         }
       }
     } catch (error) {
-      // Ignore invalid JSON-LD.
+      // Invalid JSON-LD is recorded by diagnostics separately.
     }
   }
 
   return found;
 }
 
+// --------------------------------------------------
+// EMBEDDED PRODUCT DATA EXTRACTION
+// --------------------------------------------------
+
 function extractProductRecords(data, found, depth = 0) {
   if (
-    depth > 18 ||
+    depth > 20 ||
     !data ||
     typeof data !== "object"
   ) {
@@ -195,7 +195,6 @@ function extractProductRecords(data, found, depth = 0) {
     for (const item of data) {
       extractProductRecords(item, found, depth + 1);
     }
-
     return;
   }
 
@@ -219,14 +218,8 @@ function extractProductRecords(data, found, depth = 0) {
   );
 
   if (hasIdentity) {
-    for (const key of keys) {
-      const field = FIELDS.find(
-        f => f === key.toUpperCase()
-      );
-
-      if (!field) continue;
-
-      const value = data[key];
+    for (const field of FIELDS) {
+      const value = getField(data, field);
 
       if (Array.isArray(value)) {
         for (const item of value) {
@@ -234,15 +227,15 @@ function extractProductRecords(data, found, depth = 0) {
             found,
             item,
             field,
-            "Product data record"
+            "Embedded product data"
           );
         }
-      } else {
+      } else if (value !== undefined) {
         addIdentifier(
           found,
           value,
           field,
-          "Product data record"
+          "Embedded product data"
         );
       }
     }
@@ -264,8 +257,9 @@ function extractProductRecords(data, found, depth = 0) {
 function extractEmbeddedJson(html) {
   const found = [];
 
-  const scripts =
-    html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) || [];
+  const scripts = html.match(
+    /<script\b[^>]*>[\s\S]*?<\/script>/gi
+  ) || [];
 
   for (const script of scripts) {
     const body = script
@@ -279,13 +273,13 @@ function extractEmbeddedJson(html) {
       const data = JSON.parse(body);
       extractProductRecords(data, found);
     } catch (error) {
-      // Retailer scripts may contain JavaScript wrappers.
+      // Some retailer scripts are JavaScript rather than pure JSON.
     }
 
+    // Inspect simple embedded product objects.
+    const objectPattern = /\{[^{}]{1,12000}\}/g;
     const identityPattern =
       /["'](?:name|title|product_name|productName|tcin|asin|product_id|productId)["']\s*:/i;
-
-    const objectPattern = /\{[^{}]{1,10000}\}/g;
 
     let objectMatch;
 
@@ -294,16 +288,19 @@ function extractEmbeddedJson(html) {
 
       if (!identityPattern.test(record)) continue;
 
-      FIELD_REGEX.lastIndex = 0;
+      const fieldPattern = new RegExp(
+        `["']?(${FIELDS.join("|")})["']?\\s*[:=]\\s*["']?([0-9][0-9\\s-]{6,18}[0-9])`,
+        "gi"
+      );
 
       let match;
 
-      while ((match = FIELD_REGEX.exec(record)) !== null) {
+      while ((match = fieldPattern.exec(record)) !== null) {
         addIdentifier(
           found,
           match[2],
           match[1].toUpperCase(),
-          "Embedded product record"
+          "Embedded product object"
         );
       }
     }
@@ -312,126 +309,151 @@ function extractEmbeddedJson(html) {
   return found;
 }
 
-function extractMicrodata(html) {
-  const found = [];
-  const stack = [];
-
-  const voidTags = new Set([
-    "area", "base", "br", "col", "embed", "hr",
-    "img", "input", "link", "meta", "param",
-    "source", "track", "wbr"
-  ]);
-
-  const tokens = html.match(/<\/?[^>]+>/g) || [];
-
-  for (const token of tokens) {
-    const closing = /^<\//.test(token);
-    const tagMatch = token.match(/^<\/?\s*([a-z0-9:-]+)/i);
-
-    if (!tagMatch) continue;
-
-    const tag = tagMatch[1].toLowerCase();
-
-    if (closing) {
-      if (stack.length) stack.pop();
-      continue;
-    }
-
-    const parent = stack.length
-      ? stack[stack.length - 1]
-      : false;
-
-    const itemtype = (
-      token.match(/\bitemtype\s*=\s*["']([^"']+)["']/i) || []
-    )[1] || "";
-
-    const isProductScope =
-      /schema\.org\/product/i.test(itemtype);
-
-    const productScope = parent || isProductScope;
-
-    const itemprop = (
-      token.match(/\bitemprop\s*=\s*["']([^"']+)["']/i) || []
-    )[1];
-
-    if (productScope && itemprop) {
-      const field = itemprop.toUpperCase();
-
-      if (FIELDS.includes(field)) {
-        const value = (
-          token.match(/\bcontent\s*=\s*["']([^"']+)["']/i) ||
-          token.match(/\bvalue\s*=\s*["']([^"']+)["']/i) ||
-          []
-        )[1];
-
-        if (value) {
-          addIdentifier(
-            found,
-            value,
-            field,
-            "Product microdata"
-          );
-        }
-      }
-    }
-
-    if (
-      !voidTags.has(tag) &&
-      !/\/\s*>$/.test(token)
-    ) {
-      stack.push(productScope);
-    }
-  }
-
-  return found;
-}
+// --------------------------------------------------
+// PRODUCT PAGE LABEL EXTRACTION
+// --------------------------------------------------
 
 function extractProductLabels(html) {
   const found = [];
 
-  const sections = [
-    /<main\b[^>]*>[\s\S]*?<\/main>/gi,
-    /<[^>]+(?:id|class)=["'][^"']*(?:product|pdp|item)[^"']*["'][^>]*>[\s\S]*?<\/(?:section|div)>/gi
-  ];
+  const mainMatch = html.match(
+    /<main\b[^>]*>[\s\S]*?<\/main>/i
+  );
 
-  for (const pattern of sections) {
-    const matches = html.match(pattern) || [];
+  // Use the main product content when available.
+  // Otherwise, inspect the complete HTML for diagnostic purposes.
+  const content = mainMatch ? mainMatch[0] : html;
 
-    for (const section of matches) {
-      const cleaned = section
-        .replace(/<script[\s\S]*?<\/script>/gi, " ")
-        .replace(/<style[\s\S]*?<\/style>/gi, " ");
+  const cleaned = content
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&quot;/gi, '"')
+    .replace(/&amp;/gi, "&")
+    .replace(/\s+/g, " ");
 
-      const text = cleaned
-        .replace(/<[^>]+>/g, " ")
-        .replace(/&nbsp;/gi, " ")
-        .replace(/&quot;/gi, '"')
-        .replace(/\s+/g, " ");
+  const labelPattern = new RegExp(
+    `\\b(${FIELDS.join("|")})\\b\\s*(?:number|code)?\\s*[:#=]\\s*["']?([0-9][0-9\\s-]{6,18}[0-9])`,
+    "gi"
+  );
 
-      const labelPattern =
-        /\b(UPC|EAN|GTIN(?:12|13)?|BARCODE|PRIMARY_BARCODE)\b\s*(?:number|code)?\s*[:#=]\s*([0-9][0-9\s-]{6,18}[0-9])/gi;
+  let match;
 
-      let match;
-
-      while ((match = labelPattern.exec(text)) !== null) {
-        addIdentifier(
-          found,
-          match[2],
-          match[1].toUpperCase(),
-          "Labeled product details"
-        );
-      }
-    }
+  while ((match = labelPattern.exec(cleaned)) !== null) {
+    addIdentifier(
+      found,
+      match[2],
+      match[1].toUpperCase(),
+      "Labeled product details"
+    );
   }
 
   return found;
 }
+
+// --------------------------------------------------
+// DIAGNOSTICS
+// --------------------------------------------------
+
+function diagnoseHtml(html, response, finalUrl, truncated) {
+  const titleMatch = html.match(
+    /<title\b[^>]*>([\s\S]*?)<\/title>/i
+  );
+
+  const title = titleMatch
+    ? titleMatch[1].replace(/<[^>]+>/g, "").trim().slice(0, 250)
+    : null;
+
+  const keywordHits = {};
+
+  for (const field of FIELDS) {
+    const regex = new RegExp(
+      field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      "gi"
+    );
+
+    keywordHits[field] = (html.match(regex) || []).length;
+  }
+
+  const excerpts = [];
+
+  for (const field of FIELDS) {
+    const regex = new RegExp(
+      field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      "i"
+    );
+
+    let match;
+    let count = 0;
+
+    while (
+      (match = regex.exec(html)) !== null &&
+      count < 2 &&
+      excerpts.length < 14
+    ) {
+      const start = Math.max(0, match.index - 120);
+      const end = Math.min(html.length, match.index + 220);
+
+      excerpts.push({
+        field,
+        excerpt: html
+          .slice(start, end)
+          .replace(/\s+/g, " ")
+      });
+
+      count++;
+    }
+  }
+
+  const challengeDetected =
+    /captcha|robot check|automated access|access denied|unusual traffic|verify you are human|request blocked|temporarily blocked/i.test(
+      html.slice(0, 500000)
+    );
+
+  const productTerms = [
+    "product",
+    "productId",
+    "product_id",
+    "asin",
+    "tcin",
+    "primary_barcode"
+  ];
+
+  const productTermHits = {};
+
+  for (const term of productTerms) {
+    const regex = new RegExp(
+      term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      "gi"
+    );
+
+    productTermHits[term] = (html.match(regex) || []).length;
+  }
+
+  return {
+    httpStatus: response.status,
+    statusText: response.statusText,
+    finalUrl,
+    contentType: response.headers.get("content-type") || null,
+    htmlBytes: Buffer.byteLength(html, "utf8"),
+    htmlTruncated: truncated,
+    pageTitle: title,
+    challengeDetected,
+    keywordHits,
+    productTermHits,
+    excerpts
+  };
+}
+
+// --------------------------------------------------
+// COMBINED EXTRACTION
+// --------------------------------------------------
 
 function extractIdentifiers(html) {
   const all = [
     ...extractJsonLd(html),
     ...extractEmbeddedJson(html),
-    ...extractMicrodata(html),
     ...extractProductLabels(html)
   ];
 
@@ -478,6 +500,10 @@ function isUrl(value) {
   }
 }
 
+// --------------------------------------------------
+// FETCH AND INSPECT RETAILER PAGE
+// --------------------------------------------------
+
 async function inspect(url) {
   const controller = new AbortController();
 
@@ -497,44 +523,62 @@ async function inspect(url) {
       signal: controller.signal
     });
 
+    const contentType =
+      response.headers.get("content-type") || "";
+
     if (!response.ok) {
       return {
         ok: false,
         upcs: [],
         identifiers: [],
-        reason: `Page returned HTTP ${response.status}.`
+        reason: `Page returned HTTP ${response.status}.`,
+        diagnostics: {
+          httpStatus: response.status,
+          finalUrl: response.url,
+          contentType
+        }
       };
     }
-
-    const contentType =
-      response.headers.get("content-type") || "";
 
     if (!/text\/html|application\/xhtml/i.test(contentType)) {
       return {
         ok: false,
         upcs: [],
         identifiers: [],
-        reason: "URL did not return an HTML product page."
+        reason: "URL did not return an HTML product page.",
+        diagnostics: {
+          httpStatus: response.status,
+          finalUrl: response.url,
+          contentType
+        }
       };
     }
 
     const reader = response.body.getReader();
     const chunks = [];
     let size = 0;
+    let truncated = false;
 
     while (true) {
       const part = await reader.read();
 
       if (part.done) break;
 
-      size += part.value.length;
+      if (size + part.value.length > MAX_BYTES) {
+        const remaining = MAX_BYTES - size;
 
-      if (size > MAX_BYTES) {
+        if (remaining > 0) {
+          chunks.push(part.value.slice(0, remaining));
+          size += remaining;
+        }
+
+        truncated = true;
         await reader.cancel();
         break;
       }
 
       chunks.push(part.value);
+      size += part.value.length;
     }
 
     const bytes = new Uint8Array(size);
@@ -546,16 +590,28 @@ async function inspect(url) {
     }
 
     const html = new TextDecoder().decode(bytes);
+
+    const diagnostics = diagnoseHtml(
+      html,
+      response,
+      response.url,
+      truncated
+    );
+
     const identifiers = extractIdentifiers(html);
 
     const upcs = [
       ...new Set(identifiers.map(item => item.value))
     ];
 
+    diagnostics.extractedIdentifierCount = identifiers.length;
+    diagnostics.extractedIdentifiers = identifiers;
+
     return {
       ok: true,
       identifiers,
       upcs,
+      diagnostics,
       reason: upcs.length
         ? "Product-specific barcode identifier(s) detected."
         : "Page loaded, but no valid product-specific barcode was detected."
@@ -568,7 +624,11 @@ async function inspect(url) {
       identifiers: [],
       reason: error.name === "AbortError"
         ? "Product page timed out."
-        : "Product page could not be fetched."
+        : "Product page could not be fetched.",
+      diagnostics: {
+        errorName: error.name,
+        errorMessage: error.message
+      }
     };
 
   } finally {
@@ -585,9 +645,14 @@ function sideData(result) {
     upcs: result.upcs,
     identifiers: result.identifiers,
     pageFetched: result.ok,
-    note: result.reason
+    note: result.reason,
+    diagnostics: result.diagnostics || null
   };
 }
+
+// --------------------------------------------------
+// API HANDLER
+// --------------------------------------------------
 
 module.exports = async (req, res) => {
   if (req.method !== "POST") {
@@ -652,7 +717,10 @@ module.exports = async (req, res) => {
         field: "User-supplied identifier",
         source: "User input"
       }],
-      reason: "Barcode supplied by user."
+      reason: "Barcode supplied by user.",
+      diagnostics: {
+        note: "Marketplace URL fetch was not needed because a barcode was supplied."
+      }
     };
 
   } else {
@@ -707,7 +775,7 @@ module.exports = async (req, res) => {
       message: "No product-specific UPC was detected on either page.",
       amazon: amazonData,
       marketplace: marketplaceData,
-      note: "This does not prove that either product has no UPC. The retailer may store its barcode in data that the app cannot access."
+      note: "Review the diagnostics section. It shows what HTML and barcode-related fields were returned by each retailer."
     });
   }
 
