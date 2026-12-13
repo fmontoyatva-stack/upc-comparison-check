@@ -1,32 +1,34 @@
 
 // UPC Comparison Check
-// Vercel serverless API: /api/compare
+// Vercel serverless function: /api/compare
 //
-// Extraction sources:
-// 1. Schema.org Product JSON-LD.
-// 2. Product-scoped HTML microdata.
-// 3. Product-specific primary_barcode fields.
-// 4. Clearly labeled UPC/EAN/GTIN fields in the main product section.
+// Supported barcode field names:
+// UPC, EAB, GTIN, GTIN12, GTIN13,
+// BARCODE, PRIMARY_BARCODE
 //
-// Does not blindly scan all page text or all embedded product records.
+// Extraction is restricted to product-related data.
+// General page text and unrelated recommendations are not scanned.
 
-const MAX_BYTES = 4000000;
+const MAX_BYTES = 5000000;
 const TIMEOUT_MS = 15000;
 
 const USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-const GTIN_FIELDS = new Set([
-  "gtin",
-  "gtin8",
-  "gtin12",
-  "gtin13",
-  "gtin14",
-  "upc",
-  "ean",
-  "barcode",
-  "primary_barcode"
-]);
+const FIELDS = [
+  "UPC",
+  "EAB",
+  "GTIN",
+  "GTIN12",
+  "GTIN13",
+  "BARCODE",
+  "PRIMARY_BARCODE"
+];
+
+const FIELD_REGEX = new RegExp(
+  `["']?(${FIELDS.join("|")})["']?\\s*[:=]\\s*["']?([0-9][0-9\\s-]{6,18}[0-9])`,
+  "gi"
+);
 
 function send(res, status, data) {
   return res
@@ -77,12 +79,12 @@ function addIdentifier(list, value, field, source) {
 
   if (!code || !valid(code)) return;
 
-  const exists = list.some(
-    item => item.value === code &&
-            item.field === field
-  );
-
-  if (!exists) {
+  if (
+    !list.some(item =>
+      item.value === code &&
+      item.field === field
+    )
+  ) {
     list.push({
       value: code,
       field,
@@ -98,21 +100,12 @@ function isProduct(obj) {
     ? obj["@type"]
     : [obj["@type"]];
 
-  return types.some(type => {
-    if (typeof type !== "string") return false;
-
-    const t = type.toLowerCase();
-
-    return (
-      t === "product" ||
-      t.endsWith("/product") ||
-      t.endsWith("#product")
-    );
-  });
+  return types.some(type =>
+    typeof type === "string" &&
+    /(^|[/#])product$/i.test(type)
+  );
 }
 
-// Extract Product objects from JSON-LD.
-// Only traverse arrays and @graph.
 function collectProducts(data, products = []) {
   if (Array.isArray(data)) {
     for (const item of data) {
@@ -138,7 +131,7 @@ function collectProducts(data, products = []) {
 }
 
 function extractJsonLd(html) {
-  const identifiers = [];
+  const found = [];
 
   const scripts =
     html.match(
@@ -152,23 +145,31 @@ function extractJsonLd(html) {
       .trim();
 
     try {
-      const parsed = JSON.parse(body);
-      const products = collectProducts(parsed);
+      const data = JSON.parse(body);
+      const products = collectProducts(data);
 
       for (const product of products) {
-        for (const field of [
-          "gtin",
-          "gtin8",
-          "gtin12",
-          "gtin13",
-          "gtin14"
-        ]) {
-          const value = product[field];
+        for (const field of FIELDS) {
+          const key = Object.keys(product).find(
+            k => k.toUpperCase() === field
+          );
 
-          if (typeof value === "string" ||
-              typeof value === "number") {
+          if (!key) continue;
+
+          const value = product[key];
+
+          if (Array.isArray(value)) {
+            for (const item of value) {
+              addIdentifier(
+                found,
+                item,
+                field,
+                "Schema.org Product JSON-LD"
+              );
+            }
+          } else {
             addIdentifier(
-              identifiers,
+              found,
               value,
               field,
               "Schema.org Product JSON-LD"
@@ -181,75 +182,68 @@ function extractJsonLd(html) {
     }
   }
 
-  return identifiers;
+  return found;
 }
 
-// Extract identifiers from a product record.
-// primary_barcode is accepted only when the record
-// has recognizable product identity fields.
-function hasProductIdentity(obj) {
-  if (!obj || typeof obj !== "object") return false;
-
-  const identityFields = [
-    "@type",
-    "name",
-    "title",
-    "product_name",
-    "productName",
-    "tcin",
-    "asin",
-    "product_id",
-    "productId",
-    "item_id",
-    "itemId"
-  ];
-
-  return identityFields.some(field => {
-    const value = obj[field];
-
-    return (
-      typeof value === "string" ||
-      typeof value === "number" ||
-      (Array.isArray(value) && value.length > 0)
-    );
-  });
-}
-
-// Extract Target-style product records.
-// A barcode is accepted only from a record with product identity.
-function extractProductRecords(data, identifiers, depth = 0) {
-  if (depth > 15 || !data || typeof data !== "object") {
+// Find product-specific records in embedded JSON.
+function extractProductRecords(data, found, depth = 0) {
+  if (
+    depth > 18 ||
+    !data ||
+    typeof data !== "object"
+  ) {
     return;
   }
 
   if (Array.isArray(data)) {
     for (const item of data) {
-      extractProductRecords(item, identifiers, depth + 1);
+      extractProductRecords(item, found, depth + 1);
     }
 
     return;
   }
 
-  const productRecord = hasProductIdentity(data);
+  const keys = Object.keys(data);
+  const lowerKeys = keys.map(k => k.toLowerCase());
 
-  if (productRecord) {
-    for (const field of [
-      "primary_barcode",
-      "gtin",
-      "gtin8",
-      "gtin12",
-      "gtin13",
-      "gtin14",
-      "upc",
-      "ean",
-      "barcode"
-    ]) {
-      const value = data[field];
+  const hasIdentity = lowerKeys.some(key =>
+    [
+      "@type",
+      "name",
+      "title",
+      "product_name",
+      "productname",
+      "tcin",
+      "asin",
+      "product_id",
+      "productid",
+      "item_id",
+      "itemid"
+    ].includes(key)
+  );
 
-      if (typeof value === "string" ||
-          typeof value === "number") {
+  if (hasIdentity) {
+    for (const key of keys) {
+      const field = FIELDS.find(
+        f => f === key.toUpperCase()
+      );
+
+      if (!field) continue;
+
+      const value = data[key];
+
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          addIdentifier(
+            found,
+            item,
+            field,
+            "Product data record"
+          );
+        }
+      } else {
         addIdentifier(
-          identifiers,
+          found,
           value,
           field,
           "Product data record"
@@ -258,8 +252,6 @@ function extractProductRecords(data, identifiers, depth = 0) {
     }
   }
 
-  // Continue through product data structures.
-  // Do not descend into reviews or recommendation lists.
   for (const [key, value] of Object.entries(data)) {
     if (
       /review|recommend|related|similar|suggest|cross.?sell|upsell/i.test(key)
@@ -268,13 +260,13 @@ function extractProductRecords(data, identifiers, depth = 0) {
     }
 
     if (value && typeof value === "object") {
-      extractProductRecords(value, identifiers, depth + 1);
+      extractProductRecords(value, found, depth + 1);
     }
   }
 }
 
-function extractEmbeddedProductData(html) {
-  const identifiers = [];
+function extractEmbeddedJson(html) {
+  const found = [];
 
   const scripts =
     html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) || [];
@@ -285,49 +277,51 @@ function extractEmbeddedProductData(html) {
       .replace(/<\/script>$/i, "")
       .trim();
 
-    if (!body || body.length > 2000000) continue;
+    if (!body || body.length > 3000000) continue;
 
-    // Parse JSON scripts where possible.
+    // First attempt: parse valid JSON.
     try {
-      const parsed = JSON.parse(body);
-
-      extractProductRecords(parsed, identifiers);
+      const data = JSON.parse(body);
+      extractProductRecords(data, found);
     } catch (error) {
-      // Some retailer scripts are JavaScript rather than pure JSON.
-      // Use a narrowly scoped field extraction below.
+      // Retailer scripts may contain JavaScript wrappers.
     }
 
-    // Recognize primary_barcode only when it appears
-    // beside product identity fields in the same JSON-like object.
-    const recordPattern =
-      /\{[^{}]{0,5000}"(?:name|title|product_name|productName|tcin|asin|product_id|productId)"[^{}]{0,5000}"(?:primary_barcode|gtin|gtin8|gtin12|gtin13|gtin14|upc|ean)"\s*:\s*["']?([0-9\s-]{8,20})["']?[^{}]*\}/gi;
+    // Second attempt: find field/value pairs in product-like
+    // records containing an identity field.
+    const identityPattern =
+      /["'](?:name|title|product_name|productName|tcin|asin|product_id|productId)["']\s*:/i;
 
-    let match;
+    const objectPattern = /\{[^{}]{1,10000}\}/g;
 
-    while ((match = recordPattern.exec(body)) !== null) {
-      const recordText = match[0];
+    let objectMatch;
 
-      const fieldMatch = recordText.match(
-        /"(primary_barcode|gtin|gtin8|gtin12|gtin13|gtin14|upc|ean)"\s*:\s*["']?([0-9\s-]{8,20})/i
-      );
+    while ((objectMatch = objectPattern.exec(body)) !== null) {
+      const record = objectMatch[0];
 
-      if (fieldMatch) {
+      if (!identityPattern.test(record)) continue;
+
+      FIELD_REGEX.lastIndex = 0;
+
+      let match;
+
+      while ((match = FIELD_REGEX.exec(record)) !== null) {
         addIdentifier(
-          identifiers,
-          fieldMatch[2],
-          fieldMatch[1],
-          "Embedded product data"
+          found,
+          match[2],
+          match[1].toUpperCase(),
+          "Embedded product record"
         );
       }
     }
   }
 
-  return identifiers;
+  return found;
 }
 
-// Product-scoped microdata extraction.
+// Product microdata.
 function extractMicrodata(html) {
-  const identifiers = [];
+  const found = [];
   const stack = [];
 
   const voidTags = new Set([
@@ -344,7 +338,7 @@ function extractMicrodata(html) {
 
     if (!tagMatch) continue;
 
-    const tagName = tagMatch[1].toLowerCase();
+    const tag = tagMatch[1].toLowerCase();
 
     if (closing) {
       if (stack.length) stack.pop();
@@ -353,114 +347,102 @@ function extractMicrodata(html) {
 
     const parent = stack.length
       ? stack[stack.length - 1]
-      : { product: false, blocked: false };
+      : false;
 
-    const itemtypeMatch = token.match(
-      /\bitemtype\s*=\s*["']([^"']+)["']/i
-    );
+    const itemtype = (
+      token.match(/\bitemtype\s*=\s*["']([^"']+)["']/i) || []
+    )[1] || "";
 
-    const itemtype = itemtypeMatch
-      ? itemtypeMatch[1]
-      : "";
+    const isProductScope =
+      /schema\.org\/product/i.test(itemtype);
 
-    const declaresProduct =
-      /schema\.org\/product(?:["'\s?#]|$)/i.test(itemtype);
+    const productScope = parent || isProductScope;
 
-    const declaresOtherType =
-      itemtype.length > 0 && !declaresProduct;
+    const itemprop = (
+      token.match(/\bitemprop\s*=\s*["']([^"']+)["']/i) || []
+    )[1];
 
-    const current = {
-      product: declaresProduct || parent.product,
-      blocked: declaresOtherType || parent.blocked
-    };
+    if (productScope && itemprop) {
+      const field = itemprop.toUpperCase();
 
-    const itempropMatch = token.match(
-      /\bitemprop\s*=\s*["']([^"']+)["']/i
-    );
-
-    if (
-      itempropMatch &&
-      current.product &&
-      !current.blocked
-    ) {
-      const field = itempropMatch[1].trim().toLowerCase();
-
-      if (GTIN_FIELDS.has(field)) {
-        const valueMatch =
+      if (FIELDS.includes(field)) {
+        const value = (
           token.match(/\bcontent\s*=\s*["']([^"']+)["']/i) ||
-          token.match(/\bvalue\s*=\s*["']([^"']+)["']/i);
+          token.match(/\bvalue\s*=\s*["']([^"']+)["']/i) ||
+          []
+        )[1];
 
-        if (valueMatch) {
+        if (value) {
           addIdentifier(
-            identifiers,
-            valueMatch[1],
+            found,
+            value,
             field,
-            "Schema.org Product microdata"
+            "Product microdata"
           );
         }
       }
     }
 
     if (
-      !voidTags.has(tagName) &&
+      !voidTags.has(tag) &&
       !/\/\s*>$/.test(token)
     ) {
-      stack.push(current);
+      stack.push(productScope);
     }
   }
 
-  return identifiers;
+  return found;
 }
 
-// Read explicitly labeled UPC/EAN/GTIN fields from
-// the main product area, not from the entire document.
-function extractLabeledProductBarcode(html) {
-  const identifiers = [];
+// Scan narrowly identified product-data areas for explicitly
+// labeled identifiers. Does not scan the whole visible page.
+function extractProductLabels(html) {
+  const found = [];
 
-  const mainMatch =
-    html.match(/<main\b[^>]*>[\s\S]*?<\/main>/i) ||
-    html.match(
-      /<div\b[^>]*(?:id|class)=["'][^"']*(?:product-details|product-information|product-detail|product-info)[^"']*["'][^>]*>[\s\S]*?<\/div>/i
-    );
-
-  if (!mainMatch) return identifiers;
-
-  let content = mainMatch[0];
-
-  content = content
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ");
-
-  const patterns = [
-    /\bUPC(?:-A)?\s*(?:number|code)?\s*[:#]\s*([0-9][0-9\s-]{6,18}[0-9])/gi,
-    /\bEAN(?:-13|-8)?\s*(?:number|code)?\s*[:#]\s*([0-9][0-9\s-]{6,18}[0-9])/gi,
-    /\bGTIN(?:-8|-12|-13|-14)?\s*(?:number|code)?\s*[:#]\s*([0-9][0-9\s-]{6,18}[0-9])/gi,
-    /\bbarcode\s*(?:number|code)?\s*[:#]\s*([0-9][0-9\s-]{6,18}[0-9])/gi
+  const sections = [
+    /<main\b[^>]*>[\s\S]*?<\/main>/gi,
+    /<[^>]+(?:id|class)=["'][^"']*(?:product|pdp|item)[^"']*["'][^>]*>[\s\S]*?<\/(?:section|div)>/gi
   ];
 
-  for (const pattern of patterns) {
-    let match;
+  for (const pattern of sections) {
+    const matches = html.match(pattern) || [];
 
-    while ((match = pattern.exec(content)) !== null) {
-      addIdentifier(
-        identifiers,
-        match[1],
-        "labeled product barcode",
-        "Main product section"
-      );
+    for (const section of matches) {
+      const cleaned = section
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ");
+
+      const text = cleaned
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/&quot;/gi, '"')
+        .replace(/\s+/g, " ");
+
+      const labelPattern =
+        /\b(UPC|EAB|GTIN(?:12|13)?|BARCODE|PRIMARY_BARCODE)\b\s*(?:number|code)?\s*[:#=]\s*([0-9][0-9\s-]{6,18}[0-9])/gi;
+
+      let match;
+
+      while ((match = labelPattern.exec(text)) !== null) {
+        addIdentifier(
+          found,
+          match[2],
+          match[1].toUpperCase(),
+          "Labeled product details"
+        );
+      }
     }
   }
 
-  return identifiers;
+  return found;
 }
 
 function extractIdentifiers(html) {
   const all = [
     ...extractJsonLd(html),
-    ...extractEmbeddedProductData(html),
+    ...extractEmbeddedJson(html),
     ...extractMicrodata(html),
-    ...extractLabeledProductBarcode(html)
+    ...extractProductLabels(html)
   ];
 
   const unique = new Map();
@@ -477,7 +459,6 @@ function extractIdentifiers(html) {
 }
 
 function canonical(code) {
-  // UPC-A and its zero-prefixed EAN-13 equivalent.
   return code.length === 12 ? "0" + code : code;
 }
 
@@ -529,8 +510,8 @@ async function inspect(url) {
     if (!response.ok) {
       return {
         ok: false,
-        identifiers: [],
         upcs: [],
+        identifiers: [],
         reason: `Page returned HTTP ${response.status}.`
       };
     }
@@ -541,8 +522,8 @@ async function inspect(url) {
     if (!/text\/html|application\/xhtml/i.test(contentType)) {
       return {
         ok: false,
-        identifiers: [],
         upcs: [],
+        identifiers: [],
         reason: "URL did not return an HTML product page."
       };
     }
@@ -585,18 +566,18 @@ async function inspect(url) {
       identifiers,
       upcs,
       reason: upcs.length
-        ? "Product-specific barcode identifier(s) found."
-        : "Page loaded, but no product-specific UPC/EAN/GTIN was detected in accessible page data."
+        ? "Product-specific barcode identifier(s) detected."
+        : "Page loaded, but no valid product-specific barcode was detected."
     };
 
   } catch (error) {
     return {
       ok: false,
-      identifiers: [],
       upcs: [],
+      identifiers: [],
       reason: error.name === "AbortError"
         ? "Product page timed out."
-        : "Product page could not be fetched; retailer may block automated requests."
+        : "Product page could not be fetched."
     };
 
   } finally {
@@ -608,7 +589,7 @@ function choose(items) {
   return items[Math.floor(Math.random() * items.length)];
 }
 
-function makeSideData(result) {
+function sideData(result) {
   return {
     upcs: result.upcs,
     identifiers: result.identifiers,
@@ -659,28 +640,28 @@ module.exports = async (req, res) => {
     });
   }
 
-  const amazonResult = await inspect(amazon.trim());
+  const a = await inspect(amazon.trim());
 
-  let marketplaceResult;
+  let m;
 
   if (secondaryType === "code") {
     const code = normalize(secondary);
 
     if (!code || !valid(code)) {
       return send(res, 400, {
-        error: "Enter a valid UPC/EAN/GTIN with a valid check digit."
+        error: "Enter a valid UPC/EAN/GTIN."
       });
     }
 
-    marketplaceResult = {
+    m = {
       ok: true,
+      upcs: [code],
       identifiers: [{
         value: code,
         field: "User-supplied identifier",
         source: "User input"
       }],
-      upcs: [code],
-      reason: "Barcode supplied by user; not independently verified against a marketplace page."
+      reason: "Barcode supplied by user."
     };
 
   } else {
@@ -690,24 +671,19 @@ module.exports = async (req, res) => {
       });
     }
 
-    marketplaceResult = await inspect(secondary.trim());
+    m = await inspect(secondary.trim());
   }
 
-  const amazonData = makeSideData(amazonResult);
-  const marketplaceData = makeSideData(marketplaceResult);
+  const amazonData = sideData(a);
+  const marketplaceData = sideData(m);
 
-  const amazonCodes = amazonResult.upcs;
-  const marketplaceCodes = marketplaceResult.upcs;
+  const marketSet = new Set(m.upcs.map(canonical));
 
-  const marketplaceSet = new Set(
-    marketplaceCodes.map(canonical)
+  const matches = a.upcs.filter(
+    code => marketSet.has(canonical(code))
   );
 
-  const matches = amazonCodes.filter(
-    code => marketplaceSet.has(canonical(code))
-  );
-
-  if (matches.length > 0) {
+  if (matches.length) {
     const matchedUPC = choose(matches);
 
     return send(res, 200, {
@@ -719,86 +695,74 @@ module.exports = async (req, res) => {
     });
   }
 
-  if (
-    !amazonResult.ok ||
-    (secondaryType !== "code" && !marketplaceResult.ok)
-  ) {
+  if (!a.ok || (secondaryType !== "code" && !m.ok)) {
     return send(res, 200, {
       verdict: "INCONCLUSIVE",
       kind: "warning",
-      message: "At least one product page could not be inspected reliably. No missing-UPC conclusion has been made.",
+      message: "At least one product page could not be inspected reliably.",
       amazon: amazonData,
       marketplace: marketplaceData,
       details: [
-        "Amazon: " + amazonResult.reason,
-        "Marketplace: " + marketplaceResult.reason
-      ],
-      note: "The app reads accessible product-specific page data. It does not automatically research external catalogs."
+        "Amazon: " + a.reason,
+        "Marketplace: " + m.reason
+      ]
     });
   }
 
-  // Do not claim both sites have no UPC merely because
-  // the accessible pages did not expose a product barcode.
-  if (!amazonCodes.length && !marketplaceCodes.length) {
+  if (!a.upcs.length && !m.upcs.length) {
     return send(res, 200, {
       verdict: "UPC NOT DETECTED",
       kind: "warning",
       message: "No product-specific UPC was detected on either page.",
       amazon: amazonData,
       marketplace: marketplaceData,
-      details: [
-        "Amazon: " + amazonResult.reason,
-        "Marketplace: " + marketplaceResult.reason
-      ],
-      note: "This does not prove that the products have no UPC. The barcode may be stored in page data that the app cannot access."
+      note: "This does not prove that either product has no UPC. The retailer may store its barcode in data that the app cannot access."
     });
   }
 
-  if (!amazonCodes.length) {
+  if (!a.upcs.length) {
     return send(res, 200, {
       verdict: "No UPC found in Amazon",
       message: "No UPC found in Amazon",
       amazon: amazonData,
-      marketplace: marketplaceData,
-      note: "No product-specific UPC was detected in the accessible Amazon page data."
+      marketplace: marketplaceData
     });
   }
 
-  if (!marketplaceCodes.length) {
+  if (!m.upcs.length) {
     return send(res, 200, {
       verdict: "No UPC found in Marketplace",
       message: "No UPC found in Marketplace",
       amazon: amazonData,
-      marketplace: marketplaceData,
-      note: "No product-specific UPC was detected in the accessible marketplace page data."
+      marketplace: marketplaceData
     });
   }
 
-  const selectedAmazonUPC = choose(amazonCodes);
-  const selectedMarketplaceUPC = choose(marketplaceCodes);
+  const selectedAmazonUPC = choose(a.upcs);
+  const selectedMarketplaceUPC = choose(m.upcs);
 
   return send(res, 200, {
     verdict: "UPC MISMATCH",
     kind: "warning",
-    message: "No matching UPC was found. Compare the selected product identifiers manually.",
+    message: "No matching UPC was found. Compare the selected identifiers manually.",
     amazon: amazonData,
     marketplace: marketplaceData,
     selectedAmazonUPC,
     selectedMarketplaceUPC,
-    otherAmazonUPCs: amazonCodes.filter(
+    otherAmazonUPCs: a.upcs.filter(
       code => code !== selectedAmazonUPC
     ),
-    otherMarketplaceUPCs: marketplaceCodes.filter(
+    otherMarketplaceUPCs: m.upcs.filter(
       code => code !== selectedMarketplaceUPC
     ),
     details: [
       "Selected Amazon UPC: " + selectedAmazonUPC,
       "Selected Marketplace UPC: " + selectedMarketplaceUPC,
       "Other Amazon UPCs: " +
-        amazonCodes.filter(code => code !== selectedAmazonUPC).join(", "),
+        a.upcs.filter(code => code !== selectedAmazonUPC).join(", "),
       "Other Marketplace UPCs: " +
-        marketplaceCodes.filter(code => code !== selectedMarketplaceUPC).join(", ")
+        m.upcs.filter(code => code !== selectedMarketplaceUPC).join(", ")
     ],
-    note: "Different UPCs alone do not prove that products are different. This app supports manual product comparison and does not automatically research product identities."
+    note: "Different UPCs do not by themselves prove that products are different. This app supports manual comparison."
   });
 };
