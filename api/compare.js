@@ -1,17 +1,534 @@
 
-// Vercel serverless function: /api/compare
-// Reads UPC/EAN/GTIN identifiers explicitly exposed in submitted product pages.
-// Does not bypass retailer bot protection or search external manufacturer catalogs.
-const MAX_BYTES=3000000;
-const USER_AGENT='Mozilla/5.0 (compatible; UPCComparisonCheck/1.0)';
-function send(res,status,data){return res.status(status).setHeader('Content-Type','application/json; charset=utf-8').send(JSON.stringify(data));}
-function normalize(v){const s=String(v??'').replace(/\D/g,'');return [8,12,13,14].includes(s.length)?s:null;}
-function valid(code){if(!code)return false;const a=code.split('').map(Number),check=a.pop();let sum=0,w=3;for(let i=a.length-1;i>=0;i--){sum+=a[i]*w;w=w===3?1:3;}return (10-sum%10)%10===check;}
-function add(set,v){const c=normalize(v);if(c&&valid(c))set.add(c);}
-function walk(o,set){if(!o||typeof o!=='object')return;if(Array.isArray(o)){o.forEach(x=>walk(x,set));return;}for(const [k,v] of Object.entries(o)){if(/^(gtin8|gtin12|gtin13|gtin14|upc|ean|barcode|productid)$/i.test(k)&&(typeof v==='string'||typeof v==='number'))add(set,v);if(v&&typeof v==='object')walk(v,set);}}
-function extract(html){const set=new Set();const scripts=html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi)||[];for(const tag of scripts){const body=tag.replace(/^<script[^>]*>/i,'').replace(/<\/script>$/i,'');try{walk(JSON.parse(body),set)}catch(e){}}const metas=html.match(/<meta\b[^>]*(?:itemprop|property|name)=["'](?:gtin8|gtin12|gtin13|gtin14|upc|ean|barcode)["'][^>]*>/gi)||[];for(const tag of metas){const m=tag.match(/content=["']([^"']+)["']/i);if(m)add(set,m[1]);}const text=html.replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');const re=/(?:UPC(?:-A)?|EAN(?:-8|-\s?13)?|GTIN(?:-8|-12|-13|-14)?|barcode|universal product code)\s*(?:number|code|#|:|-)?\s*[:#-]?\s*([0-9][0-9\s-]{6,20}[0-9])/gi;let m;while((m=re.exec(text))!==null)add(set,m[1]);return [...set];}
-function canonical(c){return c.length===12?'0'+c:c;}
-function isUrl(v){try{const u=new URL(v);return u.protocol==='https:'||u.protocol==='http:';}catch(e){return false;}}
-async function inspect(url){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const r=await fetch(url,{headers:{'user-agent':USER_AGENT,'accept':'text/html,application/xhtml+xml','accept-language':'en-US,en;q=0.9'},redirect:'follow',signal:controller.signal});if(!r.ok)return{ok:false,upcs:[],reason:`Page returned HTTP ${r.status}.`};const ct=r.headers.get('content-type')||'';if(!/text\/html|application\/xhtml/i.test(ct))return{ok:false,upcs:[],reason:'URL did not return an HTML product page.'};const reader=r.body.getReader(),chunks=[];let size=0;while(true){const p=await reader.read();if(p.done)break;size+=p.value.length;if(size>MAX_BYTES){await reader.cancel();break;}chunks.push(p.value);}const bytes=new Uint8Array(size);let offset=0;for(const c of chunks){bytes.set(c,offset);offset+=c.length;}const upcs=extract(new TextDecoder().decode(bytes));return{ok:true,upcs,reason:upcs.length?'Barcode identifier(s) extracted from accessible page data.':'Page loaded, but no clearly labeled UPC/EAN/GTIN was found in accessible page data.'};}catch(e){return{ok:false,upcs:[],reason:e.name==='AbortError'?'Product page timed out.':'Product page could not be fetched; it may block automated requests.'};}finally{clearTimeout(timer);}}
-const choose=a=>a[Math.floor(Math.random()*a.length)];
-module.exports=async(req,res)=>{if(req.method!=='POST')return send(res,405,{error:'Use POST with amazon, secondary and secondaryType.'});const{amazon,secondary,secondaryType='url'}=req.body||{};if(typeof amazon!=='string'||!amazon.trim()||typeof secondary!=='string'||!secondary.trim())return send(res,400,{error:'Both product inputs are required.'});if(!isUrl(amazon.trim()))return send(res,400,{error:'Enter the full Amazon product URL (not a bare ASIN) in this version.'});const a=await inspect(amazon.trim());let m;if(secondaryType==='code'){const c=normalize(secondary);if(!c||!valid(c))return send(res,400,{error:'Enter a valid UPC/EAN/GTIN with a valid check digit.'});m={ok:true,upcs:[c],reason:'Barcode supplied by user; not independently verified against a marketplace page.'};}else{if(!isUrl(secondary.trim()))return send(res,400,{error:'Enter a full marketplace product URL.'});m=await inspect(secondary.trim());}const ad={upcs:a.upcs,pageFetched:a.ok,note:a.reason},md={upcs:m.upcs,pageFetched:m.ok,note:m.reason};const market=new Set(m.upcs.map(canonical)),matches=a.upcs.map(canonical).filter(c=>market.has(c));if(matches.length){const matchedUPC=choose(matches);return send(res,200,{verdict:'UPC MATCH',message:'UPC MATCH — '+matchedUPC,matchedUPC,amazon:ad,marketplace:md});}if(!a.ok||(secondaryType!=='code'&&!m.ok))return send(res,200,{verdict:'INCONCLUSIVE',kind:'warning',message:'At least one product page could not be inspected reliably. No missing-UPC conclusion has been made.',amazon:ad,marketplace:md,details:['Amazon: '+a.reason,'Marketplace: '+m.reason],note:'This initial backend only reads the submitted pages. It does not search external manufacturer catalogs or the wider web.'});if(!a.upcs.length&&!m.upcs.length)return send(res,200,{verdict:'Both sites have no UPC',message:'Both sites have no UPC',amazon:ad,marketplace:md});if(!a.upcs.length)return send(res,200,{verdict:'No UPC found in Amazon',message:'No UPC found in Amazon',amazon:ad,marketplace:md});if(!m.upcs.length)return send(res,200,{verdict:'No UPC found in Marketplace',message:'No UPC found in Marketplace',amazon:ad,marketplace:md});const selectedAmazonUPC=choose(a.upcs),selectedMarketplaceUPC=choose(m.upcs);return send(res,200,{verdict:'UPC MISMATCH',kind:'warning',message:'No matching UPC was found among identifiers exposed on the submitted pages. This initial backend extracts barcodes but does not yet perform the full researched product-identity comparison.',amazon:ad,marketplace:md,selectedAmazonUPC,selectedMarketplaceUPC,otherAmazonUPCs:a.upcs.filter(x=>x!==selectedAmazonUPC),otherMarketplaceUPCs:m.upcs.filter(x=>x!==selectedMarketplaceUPC),details:['Selected Amazon UPC: '+selectedAmazonUPC,'Selected marketplace UPC: '+selectedMarketplaceUPC],note:'Manufacturer-catalog discovery, external web search, citations, product images and the full mismatch report still require a separate research integration.'});};
+// UPC Comparison Check
+// Vercel serverless API: /api/compare
+//
+// Supported:
+// - Amazon ASIN or full Amazon product URL
+// - Marketplace product URL
+// - Manually entered UPC / EAN / GTIN
+//
+// Important:
+// This version extracts identifiers exposed in accessible product pages.
+// It does not perform external manufacturer-catalog research or image comparison.
+
+const MAX_BYTES = 3000000;
+const TIMEOUT_MS = 15000;
+
+const USER_AGENT =
+  'Mozilla/5.0 (compatible; UPCComparisonCheck/2.0)';
+
+function send(res, status, data) {
+  return res
+    .status(status)
+    .setHeader('Content-Type', 'application/json; charset=utf-8')
+    .send(JSON.stringify(data));
+}
+
+// Accept supported GS1 barcode lengths.
+function normalize(value) {
+  const code = String(value ?? '').replace(/\D/g, '');
+  return [8, 12, 13, 14].includes(code.length) ? code : null;
+}
+
+// Validate the GS1 check digit.
+function isValidBarcode(code) {
+  if (!code) return false;
+
+  const digits = code.split('').map(Number);
+  const checkDigit = digits.pop();
+
+  let sum = 0;
+  let weight = 3;
+
+  for (let i = digits.length - 1; i >= 0; i--) {
+    sum += digits[i] * weight;
+    weight = weight === 3 ? 1 : 3;
+  }
+
+  return (10 - (sum % 10)) % 10 === checkDigit;
+}
+
+function addBarcode(set, value) {
+  const code = normalize(value);
+
+  if (code && isValidBarcode(code)) {
+    set.add(code);
+  }
+}
+
+// UPC-A and EAN-13 can represent the same product.
+// A 12-digit UPC-A is equivalent to its leading-zero EAN-13.
+function canonical(code) {
+  return code.length === 12 ? '0' + code : code;
+}
+
+function chooseRandom(items) {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+function isSafePublicUrl(value) {
+  try {
+    const url = new URL(value);
+
+    if (!['http:', 'https:'].includes(url.protocol)) {
+      return false;
+    }
+
+    const host = url.hostname.toLowerCase();
+
+    if (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host === '0.0.0.0' ||
+      host === '::1'
+    ) {
+      return false;
+    }
+
+    // Block private and loopback IPv4 addresses.
+    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+
+    if (ipv4) {
+      const parts = ipv4.slice(1).map(Number);
+
+      if (parts.some(n => n > 255)) return false;
+
+      const [a, b] = parts;
+
+      if (
+        a === 10 ||
+        a === 127 ||
+        a === 0 ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168)
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Accept either a 10-character Amazon ASIN or a full product URL.
+function getAmazonUrl(value) {
+  const input = String(value || '').trim();
+
+  if (/^[A-Z0-9]{10}$/i.test(input)) {
+    return `https://www.amazon.com/dp/${input.toUpperCase()}`;
+  }
+
+  try {
+    const url = new URL(input);
+
+    if (!isSafePublicUrl(input)) return null;
+
+    const match = url.pathname.match(
+      /\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})/i
+    );
+
+    if (match) return url.toString();
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function extractBarcodes(html) {
+  const found = new Set();
+
+  // Extract identifiers from JSON-LD structured product data.
+  const scripts =
+    html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) || [];
+
+  for (const script of scripts) {
+    const typeMatch = script.match(/\btype\s*=\s*["']([^"']+)["']/i);
+
+    if (!typeMatch || !/application\/ld\+json/i.test(typeMatch[1])) {
+      continue;
+    }
+
+    const body = script
+      .replace(/^<script\b[^>]*>/i, '')
+      .replace(/<\/script>\s*$/i, '');
+
+    try {
+      const data = JSON.parse(body);
+      walkStructuredData(data, found);
+    } catch {
+      // Ignore malformed JSON-LD blocks.
+    }
+  }
+
+  // Extract identifiers from metadata tags.
+  const metas = html.match(/<meta\b[^>]*>/gi) || [];
+
+  for (const tag of metas) {
+    const nameMatch = tag.match(
+      /\b(?:itemprop|property|name)\s*=\s*["']([^"']+)["']/i
+    );
+
+    const contentMatch = tag.match(
+      /\bcontent\s*=\s*["']([^"']+)["']/i
+    );
+
+    if (
+      nameMatch &&
+      contentMatch &&
+      /^(gtin8|gtin12|gtin13|gtin14|upc|ean|barcode)$/i.test(
+        nameMatch[1]
+      )
+    ) {
+      addBarcode(found, contentMatch[1]);
+    }
+  }
+
+  // Look for labeled barcode values in visible page text.
+  const visibleText = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/\s+/g, ' ');
+
+  const labeledPattern =
+    /(?:UPC(?:-A)?|EAN(?:-8|-\s?13)?|GTIN(?:-8|-12|-13|-14)?|barcode|universal product code)\s*(?:number|code|#|:|-)?\s*[:#-]?\s*([0-9][0-9\s-]{6,20}[0-9])/gi;
+
+  let match;
+
+  while ((match = labeledPattern.exec(visibleText)) !== null) {
+    addBarcode(found, match[1]);
+  }
+
+  // Also inspect common barcode property names in embedded page data.
+  const embeddedPattern =
+    /["'](?:gtin8|gtin12|gtin13|gtin14|upc|ean|barcode)["']\s*:\s*["']?([0-9]{8,14})/gi;
+
+  while ((match = embeddedPattern.exec(html)) !== null) {
+    addBarcode(found, match[1]);
+  }
+
+  return [...found];
+}
+
+function walkStructuredData(value, found) {
+  if (!value || typeof value !== 'object') return;
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      walkStructuredData(item, found);
+    }
+    return;
+  }
+
+  for (const [key, item] of Object.entries(value)) {
+    if (
+      /^(gtin8|gtin12|gtin13|gtin14|upc|ean|barcode|productid)$/i.test(key) &&
+      (typeof item === 'string' || typeof item === 'number')
+    ) {
+      addBarcode(found, item);
+    }
+
+    if (item && typeof item === 'object') {
+      walkStructuredData(item, found);
+    }
+  }
+}
+
+async function inspectProductPage(url) {
+  const controller = new AbortController();
+
+  const timer = setTimeout(
+    () => controller.abort(),
+    TIMEOUT_MS
+  );
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'user-agent': USER_AGENT,
+        'accept': 'text/html,application/xhtml+xml',
+        'accept-language': 'en-US,en;q=0.9'
+      },
+      redirect: 'follow',
+      signal: controller.signal
+    });
+
+    if (!response.ok) {
+      return {
+        ok: false,
+        upcs: [],
+        reason: `Product page returned HTTP ${response.status}.`
+      };
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+
+    if (!/text\/html|application\/xhtml/i.test(contentType)) {
+      return {
+        ok: false,
+        upcs: [],
+        reason: 'The URL did not return an HTML product page.'
+      };
+    }
+
+    if (!response.body) {
+      return {
+        ok: false,
+        upcs: [],
+        reason: 'The product page returned no readable content.'
+      };
+    }
+
+    const reader = response.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    let truncated = false;
+
+    while (true) {
+      const result = await reader.read();
+
+      if (result.done) break;
+
+      totalBytes += result.value.length;
+
+      if (totalBytes > MAX_BYTES) {
+        truncated = true;
+        await reader.cancel();
+        break;
+      }
+
+      chunks.push(result.value);
+    }
+
+    const bytes = new Uint8Array(totalBytes);
+
+    let offset = 0;
+
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+
+    const html = new TextDecoder().decode(bytes);
+    const upcs = extractBarcodes(html);
+
+    return {
+      ok: true,
+      upcs,
+      reason: upcs.length
+        ? 'Barcode identifier(s) extracted from accessible page data.'
+        : truncated
+          ? 'The accessible page data was limited; no barcode was found in the inspected portion.'
+          : 'The page loaded, but no valid labeled UPC/EAN/GTIN was found in accessible page data.'
+    };
+
+  } catch (error) {
+    return {
+      ok: false,
+      upcs: [],
+      reason: error.name === 'AbortError'
+        ? 'The product page timed out.'
+        : 'The product page could not be fetched. The retailer may block automated requests.'
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+module.exports = async (req, res) => {
+  if (req.method !== 'POST') {
+    return send(res, 405, {
+      error: 'Use POST with amazon, secondary and secondaryType.'
+    });
+  }
+
+  try {
+    let body = req.body || {};
+
+    if (typeof body === 'string') {
+      try {
+        body = JSON.parse(body);
+      } catch {
+        return send(res, 400, {
+          error: 'Invalid JSON request body.'
+        });
+      }
+    }
+
+    const {
+      amazon,
+      secondary,
+      secondaryType = 'url'
+    } = body;
+
+    if (
+      typeof amazon !== 'string' ||
+      !amazon.trim() ||
+      typeof secondary !== 'string' ||
+      !secondary.trim()
+    ) {
+      return send(res, 400, {
+        error: 'Both product inputs are required.'
+      });
+    }
+
+    const amazonUrl = getAmazonUrl(amazon);
+
+    if (!amazonUrl) {
+      return send(res, 400, {
+        error: 'Enter a valid 10-character Amazon ASIN or full Amazon product URL.'
+      });
+    }
+
+    // Inspect Amazon first.
+    const amazonResult = await inspectProductPage(amazonUrl);
+
+    let marketplaceResult;
+
+    if (secondaryType === 'code') {
+      const suppliedCode = normalize(secondary);
+
+      if (!suppliedCode || !isValidBarcode(suppliedCode)) {
+        return send(res, 400, {
+          error: 'Enter a valid UPC/EAN/GTIN with a correct check digit.'
+        });
+      }
+
+      marketplaceResult = {
+        ok: true,
+        upcs: [suppliedCode],
+        reason: 'Barcode supplied by the user; it was not independently verified against a marketplace page.'
+      };
+
+    } else {
+      if (!isSafePublicUrl(secondary.trim())) {
+        return send(res, 400, {
+          error: 'Enter a valid public marketplace product URL.'
+        });
+      }
+
+      marketplaceResult = await inspectProductPage(
+        secondary.trim()
+      );
+    }
+
+    const amazonData = {
+      upcs: amazonResult.upcs,
+      pageFetched: amazonResult.ok,
+      note: amazonResult.reason
+    };
+
+    const marketplaceData = {
+      upcs: marketplaceResult.upcs,
+      pageFetched: marketplaceResult.ok,
+      note: marketplaceResult.reason
+    };
+
+    // If either page could not be inspected, do not assume that
+    // a missing UPC means the product has no barcode.
+    if (!amazonResult.ok || !marketplaceResult.ok) {
+      return send(res, 200, {
+        verdict: 'INCONCLUSIVE',
+        kind: 'warning',
+        message: 'At least one product could not be inspected reliably. No missing-UPC conclusion has been made.',
+        amazon: amazonData,
+        marketplace: marketplaceData,
+        details: [
+          'Amazon: ' + amazonResult.reason,
+          'Marketplace: ' + marketplaceResult.reason
+        ],
+        note: 'This backend reads identifiers exposed in submitted pages. It does not search external manufacturer catalogs or the wider web.'
+      });
+    }
+
+    // Compare UPC-A and equivalent leading-zero EAN-13 values.
+    const marketplaceSet = new Set(
+      marketplaceResult.upcs.map(canonical)
+    );
+
+    const matches = amazonResult.upcs.filter(code =>
+      marketplaceSet.has(canonical(code))
+    );
+
+    // Matching UPC: report only UPC MATCH and stop.
+    if (matches.length > 0) {
+      return send(res, 200, {
+        verdict: 'UPC MATCH',
+        message: 'UPC MATCH'
+      });
+    }
+
+    // Both sites have no UPC.
+    if (
+      amazonResult.upcs.length === 0 &&
+      marketplaceResult.upcs.length === 0
+    ) {
+      return send(res, 200, {
+        verdict: 'Both sites have no UPC',
+        message: 'Both sites have no UPC'
+      });
+    }
+
+    // Amazon has no UPC.
+    if (amazonResult.upcs.length === 0) {
+      return send(res, 200, {
+        verdict: 'No UPC found in Amazon',
+        message: 'No UPC found in Amazon'
+      });
+    }
+
+    // Marketplace has no UPC.
+    if (marketplaceResult.upcs.length === 0) {
+      return send(res, 200, {
+        verdict: 'No UPC found in Marketplace',
+        message: 'No UPC found in Marketplace'
+      });
+    }
+
+    // No UPC match: randomly select one identifier from each side.
+    const selectedAmazonUPC = chooseRandom(amazonResult.upcs);
+    const selectedMarketplaceUPC = chooseRandom(
+      marketplaceResult.upcs
+    );
+
+    const otherAmazonUPCs = amazonResult.upcs.filter(
+      code => code !== selectedAmazonUPC
+    );
+
+    const otherMarketplaceUPCs = marketplaceResult.upcs.filter(
+      code => code !== selectedMarketplaceUPC
+    );
+
+    return send(res, 200, {
+      verdict: 'UPC MISMATCH',
+      kind: 'warning',
+      message: 'No matching UPC was found. One UPC from each side has been selected for further product-identity review.',
+      amazon: amazonData,
+      marketplace: marketplaceData,
+      selectedAmazonUPC,
+      selectedMarketplaceUPC,
+      otherAmazonUPCs,
+      otherMarketplaceUPCs,
+      details: [
+        'Selected Amazon UPC: ' + selectedAmazonUPC,
+        'Selected Marketplace UPC: ' + selectedMarketplaceUPC,
+        'Other Amazon UPCs: ' + (otherAmazonUPCs.join(', ') || 'None'),
+        'Other Marketplace UPCs: ' + (otherMarketplaceUPCs.join(', ') || 'None')
+      ],
+      note: 'This result confirms that the extracted UPCs do not match. Detailed product research, images, manufacturer verification and citations are not yet integrated into this backend.'
+    });
+
+  } catch (error) {
+    return send(res, 500, {
+      error: 'An unexpected server error occurred.',
+      details: error.message || 'Unknown error'
+    });
+  }
+};
