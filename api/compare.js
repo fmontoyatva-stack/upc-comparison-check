@@ -1,5 +1,9 @@
-// UPC Comparison Check - Updated Diagnostic Version
+// UPC Comparison Check - Diagnostic Version
 // Vercel serverless function: /api/compare
+//
+// Diagnostic purpose:
+// Inspect the actual HTML returned by retailers and identify
+// why product-specific UPC/EAN/GTIN values are not being extracted.
 
 const MAX_BYTES = 5000000;
 const TIMEOUT_MS = 20000;
@@ -166,7 +170,7 @@ function extractJsonLd(html) {
         }
       }
     } catch (error) {
-      // Invalid JSON-LD is ignored.
+      // Invalid JSON-LD is recorded by diagnostics separately.
     }
   }
 
@@ -253,7 +257,7 @@ function extractEmbeddedJson(html) {
   const found = [];
 
   const scripts = html.match(
-    /<script\b[^>]*>[\s\S]*?<\/script>/gi
+        /<script\b[^>]*>[\s\S]*?<\/script>/gi
   ) || [];
 
   for (const script of scripts) {
@@ -271,6 +275,7 @@ function extractEmbeddedJson(html) {
       // Some retailer scripts are JavaScript rather than pure JSON.
     }
 
+    // Inspect simple embedded product objects.
     const objectPattern = /\{[^{}]{1,12000}\}/g;
     const identityPattern =
       /["'](?:name|title|product_name|productName|tcin|asin|product_id|productId)["']\s*:/i;
@@ -314,6 +319,8 @@ function extractProductLabels(html) {
     /<main\b[^>]*>[\s\S]*?<\/main>/i
   );
 
+  // Use the main product content when available.
+  // Otherwise, inspect the complete HTML for diagnostic purposes.
   const content = mainMatch ? mainMatch[0] : html;
 
   const cleaned = content
@@ -438,6 +445,7 @@ function diagnoseHtml(html, response, finalUrl, truncated) {
   };
 }
 
+
 // --------------------------------------------------
 // RETAILER-SPECIFIC PRODUCT BARCODE EXTRACTION
 // --------------------------------------------------
@@ -477,10 +485,10 @@ function extractAmazonUpcTable(html) {
       .trim()
       .toUpperCase();
 
-    if (heading !== "UPC") continue;
+    if (!["UPC", "EAN", "GTIN", "GLOBAL TRADE IDENTIFICATION NUMBER"].includes(heading)) continue;
 
     const value = htmlToText(valueMatch[1]);
-    addIdentifier(found, value, "UPC", "Amazon product-details table");
+    addIdentifier(found, value, heading === "GLOBAL TRADE IDENTIFICATION NUMBER" ? "GTIN" : heading, "Amazon product-details table");
   }
 
   return found;
@@ -509,7 +517,7 @@ function extractTargetPrimaryBarcode(html) {
     addIdentifier(
       found,
       match[1],
-      "PRIMARY_BARCODE",
+            "PRIMARY_BARCODE",
       "Target product primary_barcode field"
     );
   }
@@ -517,17 +525,129 @@ function extractTargetPrimaryBarcode(html) {
   return found;
 }
 
+// Amazon sometimes labels the EAN as "Global Trade Identification Number"
+// in product-detail content. Extract only the code directly paired with that label.
+function extractAmazonGlobalTradeId(html) {
+  const found = [];
+  const rowPattern = /<(?:tr|li|div)\b[^>]*>([\s\S]*?)<\/(?:tr|li|div)>/gi;
+  let rowMatch;
+  while ((rowMatch = rowPattern.exec(html)) !== null) {
+    const row = rowMatch[1];
+    if (!/global\s+trade\s+identification\s+number/i.test(htmlToText(row))) continue;
+    const values = row.match(/(?:<td\b[^>]*>|<span\b[^>]*>|<div\b[^>]*>)([\s\S]*?)(?:<\/td>|<\/span>|<\/div>)/gi) || [];
+    for (const cell of values) {
+      const value = htmlToText(cell);
+      if (/global\s+trade\s+identification\s+number/i.test(value)) continue;
+      addIdentifier(found, value, "GTIN", "Amazon Global Trade Identification Number detail");
+    }
+  }
+  // Common textual label/value formatting; require the label immediately before the code.
+  const text = htmlToText(html);
+  const pattern = /global\s+trade\s+identification\s+number\s*[:#=]?\s*([0-9][0-9\s-]{6,18}[0-9])/gi;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    addIdentifier(found, match[1], "GTIN", "Amazon Global Trade Identification Number label");
+  }
+  return found;
+}
+
+// Marketplace data can use the nonstandard key "upc/" or GTIN12/GTIN14.
+// Require nearby product-record identifiers to avoid capturing unrelated script data.
+function extractMarketplaceBarcodeKeys(html) {
+  const found = [];
+  const pattern = /["'](upc\/|gtin12|gtin14)["']\s*:\s*["']([0-9][0-9\s-]{6,18}[0-9])["']/gi;
+  let match;
+  while ((match = pattern.exec(html)) !== null) {
+    const start = Math.max(0, match.index - 2200);
+    const end = Math.min(html.length, match.index + match[0].length + 2200);
+    const context = html.slice(start, end);
+    if (!/(?:"?(?:@type|name|title|product_name|productname|tcin|asin|product_id|productid|item_id|itemid|primary_barcode)"?\s*:)/i.test(context)) continue;
+    addIdentifier(found, match[2], match[1].toUpperCase(), "Marketplace product barcode field");
+  }
+  return found;
+}
+
+// REI stores product UPCs in pageData.product.skus, one per size/variant.
+// Use the URL's sku parameter as the preferred variant, and retain other variant codes.
+function extractREIIdentifiers(html, pageUrl) {
+  const found = [];
+  let preferredUPC = null;
+  const skuParam = (() => { try { return new URL(pageUrl).searchParams.get("sku"); } catch (_) { return null; } })();
+
+  function parseBalanced(source, start) {
+    while (start < source.length && !/[{[]/.test(source[start])) start++;
+    if (start >= source.length) return null;
+    const open = source[start];
+    const close = open === "{" ? "}" : "]";
+    let depth = 0, inString = false, escaped = false;
+    for (let i = start; i < source.length; i++) {
+      const ch = source[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') { inString = true; continue; }
+      if (ch === open) depth++;
+      else if (ch === close && --depth === 0) {
+        try { return JSON.parse(source.slice(start, i + 1)); } catch (_) { return null; }
+      }
+    }
+    return null;
+  }
+
+  const scripts = html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) || [];
+  const skuRecords = [];
+  for (const script of scripts) {
+    const body = script.replace(/^<script\b[^>]*>/i, "").replace(/<\/script>$/i, "");
+    let root = null;
+    try { root = JSON.parse(body.trim()); } catch (_) {}
+    if (!root || typeof root !== "object") {
+      const pdIndex = body.search(/\bpageData\s*[:=]/i);
+      if (pdIndex >= 0) root = parseBalanced(body, body.indexOf("{", pdIndex));
+    }
+    if (!root || typeof root !== "object") continue;
+    const pd = root.pageData || root;
+    const product = pd && pd.product;
+    if (!product || !Array.isArray(product.skus)) continue;
+    for (const sku of product.skus) {
+      if (!sku || typeof sku !== "object") continue;
+      const skuId = String(sku.skuId ?? sku.sku ?? sku.id ?? "");
+      const upcValue = sku.upc ?? sku.UPC ?? sku.gtin ?? sku.GTIN;
+      const code = normalize(upcValue);
+      if (!code || !valid(code)) continue;
+      if (!skuRecords.some(x => x.code === code && x.skuId === skuId)) skuRecords.push({code, skuId});
+    }
+  }
+  if (skuRecords.length) {
+    const chosen = skuParam ? skuRecords.find(x => x.skuId === skuParam) : null;
+    preferredUPC = chosen ? chosen.code : skuRecords[0].code;
+    for (const rec of skuRecords) {
+      addIdentifier(found, rec.code, "UPC", "REI pageData.product.skus variant" + (rec.skuId ? " (SKU " + rec.skuId + ")" : ""));
+    }
+    // Order selected variant first for the mismatch report's selected identifier.
+    found.sort((a, b) => (a.value === preferredUPC ? -1 : 0) - (b.value === preferredUPC ? -1 : 0));
+  }
+  return { identifiers: found, preferredUPC };
+}
+
 // --------------------------------------------------
 // COMBINED EXTRACTION
 // --------------------------------------------------
 
-function extractIdentifiers(html) {
+function extractIdentifiers(html, pageUrl = "") {
+  const rei = /(^|\.)rei\.com$/i.test((() => { try { return new URL(pageUrl).hostname; } catch (_) { return ""; } })());
+  const reiData = rei ? extractREIIdentifiers(html, pageUrl) : { identifiers: [], preferredUPC: null };
   const all = [
     ...extractJsonLd(html),
     ...extractEmbeddedJson(html),
     ...extractProductLabels(html),
     ...extractAmazonUpcTable(html),
-    ...extractTargetPrimaryBarcode(html)
+    ...extractTargetPrimaryBarcode(html),
+    ...extractAmazonGlobalTradeId(html),
+    ...extractMarketplaceBarcodeKeys(html),
+    ...reiData.identifiers
   ];
 
   const unique = new Map();
@@ -540,7 +660,9 @@ function extractIdentifiers(html) {
     }
   }
 
-  return [...unique.values()];
+  const identifiers = [...unique.values()];
+  if (reiData.preferredUPC) identifiers.sort((a, b) => (a.value === reiData.preferredUPC ? -1 : 0) - (b.value === reiData.preferredUPC ? -1 : 0));
+  return identifiers;
 }
 
 function canonical(code) {
@@ -655,7 +777,7 @@ async function inspect(url) {
     }
 
     const bytes = new Uint8Array(size);
-    let offset = 0;
+        let offset = 0;
 
     for (const chunk of chunks) {
       bytes.set(chunk, offset);
@@ -671,7 +793,9 @@ async function inspect(url) {
       truncated
     );
 
-    const identifiers = extractIdentifiers(html);
+    const identifiers = extractIdentifiers(html, response.url);
+    const reiMatch = /(^|\.)rei\.com$/i.test((() => { try { return new URL(response.url).hostname; } catch (_) { return ""; } })());
+    const reiPreferred = reiMatch ? extractREIIdentifiers(html, response.url).preferredUPC : null;
 
     const upcs = [
       ...new Set(identifiers.map(item => item.value))
@@ -684,6 +808,7 @@ async function inspect(url) {
       ok: true,
       identifiers,
       upcs,
+      preferredUPC: reiPreferred,
       diagnostics,
       reason: upcs.length
         ? "Product-specific barcode identifier(s) detected."
@@ -871,7 +996,9 @@ module.exports = async (req, res) => {
   }
 
   const selectedAmazonUPC = choose(a.upcs);
-  const selectedMarketplaceUPC = choose(m.upcs);
+  const selectedMarketplaceUPC = m.preferredUPC && m.upcs.includes(m.preferredUPC)
+    ? m.preferredUPC
+    : choose(m.upcs);
 
   return send(res, 200, {
     verdict: "UPC MISMATCH",
