@@ -468,6 +468,7 @@ function htmlToText(value) {
 // Amazon commonly renders product details as a table row:
 // <tr><th>UPC</th><td>012345678905</td></tr>
 // Only accept the value in the cell paired with an exact UPC heading.
+
 function extractAmazonUpcTable(html) {
   const found = [];
   const rowPattern = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
@@ -475,20 +476,68 @@ function extractAmazonUpcTable(html) {
 
   while ((rowMatch = rowPattern.exec(html)) !== null) {
     const row = rowMatch[1];
-    const headingMatch = row.match(/<th\b[^>]*>([\s\S]*?)<\/th>/i);
-    const valueMatch = row.match(/<td\b[^>]*>([\s\S]*?)<\/td>/i);
 
-    if (!headingMatch || !valueMatch) continue;
+    // Support Amazon rows using either <th> or <td role="rowheader">
+    const headingMatch =
+      row.match(/<th\b[^>]*>([\s\S]*?)<\/th>/i) ||
+      row.match(/<td\b[^>]*\brole\s*=\s*["']rowheader["'][^>]*>([\s\S]*?)<\/td>/i);
+
+    if (!headingMatch) continue;
 
     const heading = htmlToText(headingMatch[1])
       .replace(/[:：]\s*$/, "")
       .trim()
       .toUpperCase();
 
-    if (!["UPC", "EAN", "GTIN", "GLOBAL TRADE IDENTIFICATION NUMBER"].includes(heading)) continue;
+    if (
+      ![
+        "UPC",
+        "EAN",
+        "GTIN",
+        "GTIN12",
+        "GTIN13",
+        "GTIN14",
+        "GLOBAL TRADE IDENTIFICATION NUMBER"
+      ].includes(heading)
+    ) {
+      continue;
+    }
 
-    const value = htmlToText(valueMatch[1]);
-    addIdentifier(found, value, heading === "GLOBAL TRADE IDENTIFICATION NUMBER" ? "GTIN" : heading, "Amazon product-details table");
+    // Get the value cell after the heading cell
+    const cells = [
+      ...row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)
+    ];
+
+    let value = "";
+
+    if (headingMatch[0].toLowerCase().startsWith("<th")) {
+      const valueMatch = row.match(
+        /<td\b[^>]*>([\s\S]*?)<\/td>/i
+      );
+
+      if (valueMatch) {
+        value = htmlToText(valueMatch[1]);
+      }
+    } else {
+      // For role="rowheader", use the next TD cell
+      if (cells.length >= 2) {
+        value = htmlToText(cells[1][1]);
+      }
+    }
+
+    if (!value) continue;
+
+    const identifierType =
+      heading === "GLOBAL TRADE IDENTIFICATION NUMBER"
+        ? "GTIN"
+        : heading;
+
+    addIdentifier(
+      found,
+      value,
+      identifierType,
+      "Amazon product-details table"
+    );
   }
 
   return found;
