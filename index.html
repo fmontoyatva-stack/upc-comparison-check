@@ -1,4 +1,3 @@
-
 <!doctype html>
 <html lang="en">
 <head>
@@ -26,7 +25,7 @@ main{padding-top:34px}
 .panel h2,.side h2{font-size:17px;margin:0}
 .sub{font-size:13px;margin:4px 0 20px}
 label{display:block;font-size:13px;font-weight:700;margin:17px 0 7px}
-input{width:100%;padding:13px;border:1px solid #d7deea;border-radius:9px;font:inherit}
+input,select{width:100%;padding:12px;border:1px solid #d7deea;border-radius:9px;font:inherit;background:#fff}
 .switch{display:flex;gap:4px;background:#f0f3f9;padding:4px;border-radius:9px;width:max-content}
 .switch button,.btn{border:0;border-radius:8px;padding:10px 13px;font-weight:700;cursor:pointer}
 .switch button{background:transparent;color:#58657b}
@@ -34,6 +33,7 @@ input{width:100%;padding:13px;border:1px solid #d7deea;border-radius:9px;font:in
 .actions{display:flex;gap:9px;margin-top:20px}
 .primary{background:var(--blue);color:#fff;flex:1}
 .secondary{background:#f1f4f9;color:#334155}
+.btn:disabled{opacity:.55;cursor:wait}
 .hint{font-size:12px;margin-top:7px}
 .result{display:none;margin-top:18px;border:1px solid var(--line);border-radius:12px;padding:15px;background:#fbfcff}
 .result.show{display:block}
@@ -44,225 +44,503 @@ input{width:100%;padding:13px;border:1px solid #d7deea;border-radius:9px;font:in
 .historyitem span{display:block;color:var(--muted)}
 .empty{border:1px dashed #d4dce8;padding:17px;text-align:center;color:var(--muted);font-size:13px;border-radius:10px}
 .rules{font-size:13px;color:#46536a;line-height:2}
+.manual{display:none;margin-top:18px;padding:16px;border:1px solid #dbe3f0;border-radius:12px;background:#fff}
+.manual.show{display:block}
+.code-list{font-size:12px;color:var(--muted);margin-top:5px;overflow-wrap:anywhere}
+.ai-report{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px;margin-top:12px;font:14px/1.6 system-ui,Arial}
+.ai-controls{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:end;margin-top:14px}
+.ai-controls label{margin-top:0}
+.muted{color:var(--muted);font-size:12px}
 footer{font-size:12px;color:#8792a5}
 @media(max-width:760px){
 .layout{grid-template-columns:1fr}
 .intro h1{font-size:29px}
 .top,main,footer{padding-left:16px;padding-right:16px}
+.ai-controls{grid-template-columns:1fr}
+.actions{flex-wrap:wrap}
 }
 </style>
 </head>
 <body>
+
 <header>
-<div class="top">
-<span class="brand"><span class="logo">UPC</span>UPC Comparison Check</span>
-<span class="tag">ASIN-first workflow</span>
-</div>
+  <div class="top">
+    <span class="brand">
+      <span class="logo">UPC</span>UPC Comparison Check
+    </span>
+    <span class="tag">ASIN-first workflow</span>
+  </div>
 </header>
 
 <main>
 <section class="intro">
-<div class="eyebrow">PRODUCT IDENTITY VERIFICATION</div>
-<h1>Compare. Verify. Source with confidence.</h1>
-<p>Check Amazon product identifiers against a marketplace listing. Matching UPCs and missing-code cases end quickly; detailed research is reserved for mismatches.</p>
+  <div class="eyebrow">PRODUCT IDENTITY VERIFICATION</div>
+  <h1>Compare. Verify. Source with confidence.</h1>
+  <p>Retrieve product identifiers, compare UPCs, and request an independent AI review when needed.</p>
 </section>
 
 <div class="layout">
+
 <section class="panel">
-<h2>Start a comparison</h2>
-<p class="sub">Enter an Amazon ASIN or URL, then add the marketplace product.</p>
+  <h2>Retrieve product UPCs</h2>
+  <p class="sub">Enter an Amazon ASIN or product URL, then the marketplace product URL or a barcode.</p>
 
-<form id="form">
-<label for="amazon">Amazon ASIN or product URL</label>
-<input id="amazon" required placeholder="https://www.amazon.com/dp/B0XXXXXXXX">
+  <form id="form">
+    <label for="amazon">Amazon ASIN or product URL</label>
+    <input id="amazon" required placeholder="Amazon ASIN or https://www.amazon.com/dp/…">
 
-<label>Marketplace input</label>
-<div class="switch">
-<button type="button" id="urlMode" class="active">Product URL</button>
-<button type="button" id="codeMode">UPC / EAN / GTIN</button>
-</div>
+    <label>Marketplace input</label>
+    <div class="switch">
+      <button type="button" id="urlMode" class="active">Product URL</button>
+      <button type="button" id="codeMode">UPC / EAN / GTIN</button>
+    </div>
 
-<label id="secondaryLabel" for="secondary">Marketplace product URL</label>
-<input id="secondary" required placeholder="Paste marketplace product URL">
+    <label id="secondaryLabel" for="secondary">Marketplace product URL</label>
+    <input id="secondary" required placeholder="Paste marketplace product URL">
 
-<div class="hint">This first backend reads identifiers exposed in the submitted pages. If a retailer blocks automated access, it reports INCONCLUSIVE rather than assuming no UPC exists.</div>
+    <div class="hint">Only verifiable product identifiers are accepted. The app will not invent barcode values.</div>
 
-<div class="actions">
-<button class="btn primary" id="submit" type="submit">Retrieve UPC →</button>
-<button class="btn secondary" type="reset">Reset</button>
-</div>
-</form>
+    <div class="actions">
+      <button class="btn primary" id="submit" type="submit">Retrieve UPC →</button>
+      <button class="btn secondary" type="reset" id="reset">Reset</button>
+    </div>
+  </form>
 
-<div class="result" id="result" aria-live="polite">
-<span class="status warn" id="status">Working</span>
-<div id="resultText"></div>
-</div>
+  <div class="result" id="result" aria-live="polite">
+    <span class="status warn" id="status">Working</span>
+    <div id="resultText"></div>
+  </div>
 
-<div class="history">
-<h2>Recent searches</h2>
-<button class="btn secondary" id="clear" type="button">Clear history</button>
-<div id="history" class="empty">Your recent comparisons will appear here.</div>
-</div>
+  <section class="manual" id="manual">
+    <h2>Choose UPCs to compare</h2>
+    <p class="muted">More than one identifier was detected on at least one page. Select or enter the exact identifiers you want compared.</p>
+
+    <label for="amazonUPC">Amazon UPC / EAN / GTIN</label>
+    <input id="amazonUPC" list="amazonCodes" placeholder="Enter or select Amazon identifier">
+    <datalist id="amazonCodes"></datalist>
+    <div class="code-list" id="amazonCodeList"></div>
+
+    <label for="marketplaceUPC">Marketplace UPC / EAN / GTIN</label>
+    <input id="marketplaceUPC" list="marketplaceCodes" placeholder="Enter or select Marketplace identifier">
+    <datalist id="marketplaceCodes"></datalist>
+    <div class="code-list" id="marketplaceCodeList"></div>
+
+    <div class="actions">
+      <button class="btn primary" id="compareUPC" type="button">Compare UPC</button>
+    </div>
+  </section>
+
+  <section class="manual" id="aiSection">
+    <h2>AI product comparison</h2>
+    <p class="muted" id="aiStatus">Comparing product-page details with OpenAI…</p>
+
+    <div id="primaryReport" class="ai-report" style="display:none"></div>
+
+    <div id="secondOpinion" style="display:none">
+      <p><b>Not convinced by the result?</b> Request an independent review using another AI provider.</p>
+
+      <div class="ai-controls">
+        <div>
+          <label for="provider">Choose an AI tool</label>
+          <select id="provider">
+            <option value="gemini">Google Gemini</option>
+            <option value="claude">Anthropic Claude</option>
+            <option value="openai">OpenAI ChatGPT</option>
+          </select>
+        </div>
+
+        <button class="btn primary" id="anotherAI" type="button">Compare with Another AI Tool</button>
+      </div>
+
+      <div id="secondStatus" class="muted" style="margin-top:10px"></div>
+      <div id="secondReport" class="ai-report" style="display:none"></div>
+    </div>
+  </section>
+
+  <div class="history">
+    <h2>Recent searches</h2>
+    <button class="btn secondary" id="clear" type="button">Clear history</button>
+    <div id="history" class="empty">Your recent comparisons will appear here.</div>
+  </div>
 </section>
 
 <aside>
-<div class="side">
-<h2>How it works</h2>
-<p>Fast exits first. Deep research only when needed.</p>
-<ol>
-<li>Identify verifiable UPCs on both sides.</li>
-<li>If a UPC matches, report UPC MATCH and stop.</li>
-<li>If UPCs are missing, report which side and stop.</li>
-<li>If codes differ, compare product details and list other UPCs.</li>
-</ol>
-</div>
+  <div class="side">
+    <h2>How it works</h2>
+    <p>Fast exits first. AI comparison only when UPCs differ.</p>
+    <ol>
+      <li>Retrieve identifiers from both product pages.</li>
+      <li>If exactly one UPC is found on each side, compare automatically.</li>
+      <li>If multiple UPCs are found, select one from each side and press Compare UPC.</li>
+      <li>Request a second opinion from Gemini, Claude, or OpenAI.</li>
+    </ol>
+  </div>
 
-<div class="panel" style="margin-top:16px">
-<h2>Mismatch report includes</h2>
-<div class="rules">
-✓ Product images, brand and model<br>
-✓ Size, color, quantity and accessories<br>
-✓ Packaging and manufacturer identifiers<br>
-✓ Citations, confidence and verdict<br>
-✓ Other UPCs for offline review
-</div>
-</div>
+  <div class="panel" style="margin-top:16px">
+    <h2>Comparison checks</h2>
+    <div class="rules">
+      ✓ Brand and product identity<br>
+      ✓ Model and manufacturer part number<br>
+      ✓ Size, color and quantity<br>
+      ✓ Accessories and bundle contents<br>
+      ✓ Packaging and barcode differences<br>
+      ✓ Confidence and sourcing recommendation
+    </div>
+  </div>
 </aside>
+
 </div>
 </main>
 
 <footer>
-UPC Comparison Check · Vercel API edition. Current API extracts barcode data from submitted pages; external manufacturer-catalog research is not yet integrated.
+UPC Comparison Check · AI comparisons use product-page text returned by the retailer. AI output is an assessment, not independent proof of product identity.
 </footer>
-
 <script>
-let mode='url';
-const $=id=>document.getElementById(id);
+let mode = 'url';
+let lastData = null;
+let isBusy = false;
 
-function setMode(m){
-mode=m;
-$('urlMode').classList.toggle('active',m==='url');
-$('codeMode').classList.toggle('active',m==='code');
-$('secondaryLabel').textContent=m==='url'?'Marketplace product URL':'Marketplace UPC / EAN / GTIN';
-$('secondary').placeholder=m==='url'?'Paste marketplace product URL':'Enter barcode number';
+const $ = id => document.getElementById(id);
+
+function setMode(m) {
+  mode = m;
+  $('urlMode').classList.toggle('active', m === 'url');
+  $('codeMode').classList.toggle('active', m === 'code');
+
+  $('secondaryLabel').textContent =
+    m === 'url'
+      ? 'Marketplace product URL'
+      : 'Marketplace UPC / EAN / GTIN';
+
+  $('secondary').placeholder =
+    m === 'url'
+      ? 'Paste marketplace product URL'
+      : 'Enter barcode number';
 }
 
-$('urlMode').onclick=()=>setMode('url');
-$('codeMode').onclick=()=>setMode('code');
+$('urlMode').onclick = () => setMode('url');
+$('codeMode').onclick = () => setMode('code');
 
-function esc(s){
-return String(s??'').replace(/[&<>"']/g,c=>({
-'&':'&amp;',
-'<':'&lt;',
-'>':'&gt;',
-'"':'&quot;',
-"'":'&#39;'
-}[c]));
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[c]));
 }
 
-function show(d){
-$('result').classList.add('show');
-$('status').textContent=d.verdict||'Result';
-$('status').className='status'+(d.kind==='warning'?' warn':'');
+function show(d) {
+  $('result').classList.add('show');
 
-let t='<p>'+esc(d.message||'')+'</p>';
+  $('status').textContent = d.verdict || 'Result';
 
-if(d.amazon?.upcs?.length)
-t+='<p><b>Amazon UPCs:</b> '+d.amazon.upcs.map(esc).join(', ')+'</p>';
+  $('status').className =
+    'status' + (d.kind === 'warning' ? ' warn' : '');
 
-if(d.marketplace?.upcs?.length)
-t+='<p><b>Marketplace UPCs:</b> '+d.marketplace.upcs.map(esc).join(', ')+'</p>';
+  let t = '<p>' + esc(d.message || '') + '</p>';
 
-if(d.details?.length)
-t+='<ul>'+d.details.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>';
+  if (d.amazon?.upcs?.length) {
+    t += '<p><b>Amazon identifiers:</b> ' +
+      d.amazon.upcs.map(esc).join(', ') +
+      '</p>';
+  }
 
-if(d.note)
-t+='<p class="small">'+esc(d.note)+'</p>';
+  if (d.marketplace?.upcs?.length) {
+    t += '<p><b>Marketplace identifiers:</b> ' +
+      d.marketplace.upcs.map(esc).join(', ') +
+      '</p>';
+  }
 
-$('resultText').innerHTML=t;
+  if (d.details?.length) {
+    t += '<ul>' +
+      d.details.map(x => '<li>' + esc(x) + '</li>').join('') +
+      '</ul>';
+  }
+
+  if (d.note) {
+    t += '<p class="small">' + esc(d.note) + '</p>';
+  }
+
+  $('resultText').innerHTML = t;
 }
 
-function renderHistory(){
-let h=[];
-try{
-h=JSON.parse(localStorage.getItem('upc-history')||'[]');
-}catch(e){}
+function renderHistory() {
+  let h = [];
 
-$('history').className=h.length?'':'empty';
+  try {
+    h = JSON.parse(localStorage.getItem('upc-history') || '[]');
+  } catch (e) {}
 
-$('history').innerHTML=h.length
-?h.map(x=>'<div class="historyitem"><b>'+esc(x.amazon)+'</b><span>'+esc(x.secondary)+' · '+esc(x.verdict)+' · '+esc(x.date)+'</span></div>').join('')
-:'Your recent comparisons will appear here.';
+  $('history').className = h.length ? '' : 'empty';
+
+  $('history').innerHTML = h.length
+    ? h.map(x =>
+        '<div class="historyitem"><b>' +
+        esc(x.amazon) +
+        '</b><span>' +
+        esc(x.secondary) +
+        ' · ' +
+        esc(x.verdict) +
+        ' · ' +
+        esc(x.date) +
+        '</span></div>'
+      ).join('')
+    : 'Your recent comparisons will appear here.';
 }
 
-$('form').onsubmit=async e=>{
-e.preventDefault();
+function populateCodes() {
+  const a = lastData?.amazon?.upcs || [];
+  const m = lastData?.marketplace?.upcs || [];
 
-$('submit').disabled=true;
-$('submit').textContent='Retrieving UPC…';
+  $('amazonCodes').innerHTML = a.map(x =>
+    '<option value="' + esc(x) + '"></option>'
+  ).join('');
 
-show({
-verdict:'Checking',
-kind:'warning',
-message:'Retrieving UPCs from submitted product pages…'
-});
+  $('marketplaceCodes').innerHTML = m.map(x =>
+    '<option value="' + esc(x) + '"></option>'
+  ).join('');
 
-const amazon=$('amazon').value.trim();
-const secondary=$('secondary').value.trim();
+  $('amazonCodeList').textContent = a.length
+    ? 'Detected: ' + a.join(', ')
+    : 'No Amazon identifiers detected.';
 
-try{
-const r=await fetch('/api/compare',{
-method:'POST',
-headers:{'Content-Type':'application/json'},
-body:JSON.stringify({
-amazon,
-secondary,
-secondaryType:mode
-})
-});
-
-const d=await r.json();
-
-if(!r.ok&&!d.verdict)
-throw Error(d.error||'Request failed');
-
-show(d);
-
-let h=[];
-try{
-h=JSON.parse(localStorage.getItem('upc-history')||'[]');
-}catch(e){}
-
-h.unshift({
-amazon,
-secondary,
-verdict:d.verdict||'Unknown',
-date:new Date().toLocaleString()
-});
-
-localStorage.setItem('upc-history',JSON.stringify(h.slice(0,30)));
-renderHistory();
-
-}catch(err){
-show({
-verdict:'Backend error',
-kind:'warning',
-message:err.message,
-note:'Confirm api/compare.js is in the same GitHub repository and Vercel has redeployed.'
-});
-
-}finally{
-$('submit').disabled=false;
-$('submit').textContent='Retrieve UPC →';
+  $('marketplaceCodeList').textContent = m.length
+    ? 'Detected: ' + m.join(', ')
+    : 'No Marketplace identifiers detected.';
 }
+
+function showManual() {
+  populateCodes();
+
+  $('manual').classList.add('show');
+  $('aiSection').classList.remove('show');
+
+  $('amazonUPC').value = '';
+  $('marketplaceUPC').value = '';
+}
+
+async function runAI(provider, secondOpinion) {
+  if (isBusy) return;
+
+  const amazonUPC = $('amazonUPC').value.trim();
+  const marketplaceUPC = $('marketplaceUPC').value.trim();
+
+  if (!amazonUPC || !marketplaceUPC) {
+    $('aiStatus').textContent =
+      'Enter one valid identifier in each UPC field first.';
+
+    $('aiSection').classList.add('show');
+    return;
+  }
+
+  isBusy = true;
+
+  const btn = secondOpinion
+    ? $('anotherAI')
+    : $('compareUPC');
+
+  btn.disabled = true;
+  btn.textContent = 'Comparing…';
+
+  $('aiSection').classList.add('show');
+
+  if (secondOpinion) {
+    $('secondStatus').textContent =
+      'Sending the same UPCs and product-page details to ' +
+      provider + '…';
+
+    $('secondReport').style.display = 'none';
+  } else {
+    $('aiStatus').textContent =
+      'Comparing the selected product identifiers and page details with OpenAI…';
+
+    $('primaryReport').style.display = 'none';
+  }
+
+  try {
+    const body = {
+      action: 'aiCompare',
+      provider,
+      amazonUPC,
+      marketplaceUPC,
+      amazonContext: lastData?.amazon?.productContext || '',
+      marketplaceContext: lastData?.marketplace?.productContext || ''
+    };
+
+    const r = await fetch('/api/compare', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body)
+    });
+
+    const d = await r.json();
+
+    if (!r.ok || !d.ok) {
+      throw new Error(d.error || 'AI comparison failed.');
+    }
+
+    if (secondOpinion) {
+      $('secondStatus').textContent =
+        'Independent review from ' +
+        ({
+          gemini: 'Google Gemini',
+          claude: 'Anthropic Claude',
+          openai: 'OpenAI ChatGPT'
+        }[provider]) + ':';
+
+      $('secondReport').textContent = d.report;
+      $('secondReport').style.display = 'block';
+
+    } else {
+      $('aiStatus').textContent =
+        'Initial AI comparison completed using OpenAI.';
+
+      $('primaryReport').textContent = d.report;
+      $('primaryReport').style.display = 'block';
+
+      $('secondOpinion').style.display = 'block';
+    }
+
+  } catch (err) {
+    const msg = err.message || 'AI comparison failed.';
+
+    if (secondOpinion) {
+      $('secondStatus').textContent = msg;
+    } else {
+      $('aiStatus').textContent = msg;
+      $('secondOpinion').style.display = 'block';
+    }
+
+  } finally {
+    isBusy = false;
+    btn.disabled = false;
+
+    btn.textContent = secondOpinion
+      ? 'Compare with Another AI Tool'
+      : 'Compare UPC';
+  }
+}
+
+$('form').onsubmit = async e => {
+  e.preventDefault();
+
+  if (isBusy) return;
+
+  $('submit').disabled = true;
+  $('submit').textContent = 'Retrieving UPC…';
+
+  $('manual').classList.remove('show');
+  $('aiSection').classList.remove('show');
+  $('secondOpinion').style.display = 'none';
+  $('primaryReport').style.display = 'none';
+
+  show({
+    verdict: 'Checking',
+    kind: 'warning',
+    message: 'Retrieving UPCs from submitted product pages…'
+  });
+
+  const amazon = $('amazon').value.trim();
+  const secondary = $('secondary').value.trim();
+
+  try {
+    const r = await fetch('/api/compare', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        amazon,
+        secondary,
+        secondaryType: mode
+      })
+    });
+
+    const d = await r.json();
+
+    if (!r.ok && !d.verdict) {
+      throw new Error(d.error || 'Request failed');
+    }
+
+    lastData = d;
+    show(d);
+
+    let h = [];
+
+    try {
+      h = JSON.parse(localStorage.getItem('upc-history') || '[]');
+    } catch (e) {}
+
+    h.unshift({
+      amazon,
+      secondary,
+      verdict: d.verdict || 'Unknown',
+      date: new Date().toLocaleString()
+    });
+
+    localStorage.setItem(
+      'upc-history',
+      JSON.stringify(h.slice(0, 30))
+    );
+
+    renderHistory();
+
+    if (d.verdict === 'UPC MISMATCH') {
+      const a = d.amazon?.upcs || [];
+      const m = d.marketplace?.upcs || [];
+
+      if (a.length === 1 && m.length === 1) {
+        $('amazonUPC').value = a[0];
+        $('marketplaceUPC').value = m[0];
+
+        $('manual').classList.remove('show');
+        $('aiSection').classList.add('show');
+
+        await runAI('openai', false);
+
+      } else {
+        showManual();
+      }
+    }
+
+  } catch (err) {
+    show({
+      verdict: 'Backend error',
+      kind: 'warning',
+      message: err.message,
+      note: 'Confirm api/compare.js is in the same GitHub repository and Vercel has redeployed.'
+    });
+
+  } finally {
+    $('submit').disabled = false;
+    $('submit').textContent = 'Retrieve UPC →';
+  }
 };
 
-$('clear').onclick=()=>{
-localStorage.removeItem('upc-history');
-renderHistory();
+$('compareUPC').onclick = () => runAI('openai', false);
+
+$('anotherAI').onclick = () =>
+  runAI($('provider').value, true);
+
+$('clear').onclick = () => {
+  localStorage.removeItem('upc-history');
+  renderHistory();
+};
+
+$('reset').onclick = () => {
+  lastData = null;
+
+  $('manual').classList.remove('show');
+  $('aiSection').classList.remove('show');
+  $('result').classList.remove('show');
 };
 
 renderHistory();
 </script>
+
 </body>
 </html>
