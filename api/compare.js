@@ -921,7 +921,7 @@ async function callAI(provider, prompt) {
     text = payload.choices?.[0]?.message?.content || "";
 
   } else if (provider === "gemini") {
-    const key = process.env.GEMINI_API_KEY;
+    const key = process.env.GEMINI_API_KEY_UPC;
     if (!key) throw new Error("GEMINI_API_KEY is not configured in Vercel Environment Variables.");
 
     response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent", {
@@ -940,7 +940,7 @@ async function callAI(provider, prompt) {
     text = payload.candidates?.[0]?.content?.parts?.map(x => x.text || "").join("\n") || "";
 
   } else if (provider === "claude") {
-    const key = process.env.ANTHROPIC_API_KEY;
+    const key = process.env.ANTHROPIC_API_KEY_UPC;
     if (!key) throw new Error("ANTHROPIC_API_KEY is not configured in Vercel Environment Variables.");
 
     response = await fetch("https://api.anthropic.com/v1/messages", {
