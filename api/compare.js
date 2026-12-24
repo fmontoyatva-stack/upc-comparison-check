@@ -307,16 +307,7 @@ function extractEmbeddedJson(html) {
 
   return found;
 }
-          match[2],
-          match[1].toUpperCase(),
-          "Embedded product object"
-        );
-      }
-    }
-  }
-
-  return found;
-}
+          }
 
 // --------------------------------------------------
 // PRODUCT PAGE LABEL EXTRACTION
