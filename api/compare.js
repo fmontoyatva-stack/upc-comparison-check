@@ -278,7 +278,7 @@ function extractEmbeddedJson(html) {
     // Inspect simple embedded product objects.
     const objectPattern = /\{[^{}]{1,12000}\}/g;
     const identityPattern =
-      /["'](?:name|title|product_name|productName|tcin|asin|product_id|productId)["']\s*:/i;
+  /["'](?:name|title|product_name|productName|tcin|asin|product_id|productId)["']\s*:/i;
 
     let objectMatch;
 
@@ -288,10 +288,9 @@ function extractEmbeddedJson(html) {
       if (!identityPattern.test(record)) continue;
 
       const fieldPattern = new RegExp(
-        `["']?(${FIELDS.join("|")})["']?\\s*[:=]\\s*["']?([0-9][0-9\\s-]{6,18}[0-9])`,
-        "gi"
-      );
-
+  `["']?(${FIELDS.join("|")})["']?\\s*[:=]\\s*["']?([0-9][0-9\\s-]{6,18}[0-9])`,
+  "gi"
+);
       let match;
 
       while ((match = fieldPattern.exec(record)) !== null) {
