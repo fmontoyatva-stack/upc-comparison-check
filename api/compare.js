@@ -362,8 +362,6 @@ function extractProductLabels(html) {
 
   return found;
 }
-  return found;
-}
 
 // --------------------------------------------------
 // AMAZON PRODUCT DETAILS TABLE EXTRACTION
