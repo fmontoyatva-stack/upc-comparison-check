@@ -226,7 +226,7 @@ function extractProductRecords(data, found, depth = 0) {
             found,
             item,
             field,
-            "Embedded product data"
+            "Embedded product object"
           );
         }
       } else if (value !== undefined) {
@@ -234,19 +234,13 @@ function extractProductRecords(data, found, depth = 0) {
           found,
           value,
           field,
-          "Embedded product data"
+          "Embedded product object"
         );
       }
     }
   }
 
-  for (const [key, value] of Object.entries(data)) {
-    if (
-      /review|recommend|related|similar|suggest|cross.?sell|upsell/i.test(key)
-    ) {
-      continue;
-    }
-
+  for (const value of Object.values(data)) {
     if (value && typeof value === "object") {
       extractProductRecords(value, found, depth + 1);
     }
@@ -256,48 +250,156 @@ function extractProductRecords(data, found, depth = 0) {
 function extractEmbeddedJson(html) {
   const found = [];
 
-  const scripts = html.match(
+  const scriptMatches = html.match(
     /<script\b[^>]*>[\s\S]*?<\/script>/gi
   ) || [];
 
-  for (const script of scripts) {
+  for (const script of scriptMatches) {
     const body = script
       .replace(/^<script\b[^>]*>/i, "")
-      .replace(/<\/script>$/i, "")
-      .trim();
+      .replace(/<\/script>$/i, "");
 
-    if (!body || body.length > 3000000) continue;
-
-    try {
-      const data = JSON.parse(body);
-      extractProductRecords(data, found);
-    } catch (error) {
-      // Some retailer scripts are JavaScript rather than pure JSON.
-    }
-
-    // Inspect simple embedded product objects.
-    const objectPattern = /\{[^{}]{1,12000}\}/g;
-    const identityPattern =
-  /["'](?:name|title|product_name|productName|tcin|asin|product_id|productId)["']\s*:/i;
+    const objectPattern =
+      /(?:window\.)?(?:__NEXT_DATA__|__INITIAL_STATE__|__APOLLO_STATE__|productData|product|pageData)\s*=\s*(\{[\s\S]*?\});/gi;
 
     let objectMatch;
 
     while ((objectMatch = objectPattern.exec(body)) !== null) {
-      const record = objectMatch[0];
+      try {
+        const data = JSON.parse(objectMatch[1]);
+        extractProductRecords(data, found);
+      } catch (error) {
+        // Ignore malformed embedded JSON.
+      }
+    }
 
-      if (!identityPattern.test(record)) continue;
+    const jsonStart = body.indexOf("{");
+    const jsonEnd = body.lastIndexOf("}");
 
-      const fieldPattern = new RegExp(
-  `["']?(${FIELDS.join("|")})["']?\\s*[:=]\\s*["']?([0-9][0-9\\s-]{6,18}[0-9])`,
-  "gi"
-);
-      let match;
+    if (jsonStart !== -1 && jsonEnd > jsonStart) {
+      const possibleJson = body.slice(jsonStart, jsonEnd + 1);
 
-      while ((match = fieldPattern.exec(record)) !== null) {
-        addIdentifier(
-          found,
-          match[2],
-          match[1].toUpperCase(),
+      try {
+        const data = JSON.parse(possibleJson);
+        extractProductRecords(data, found);
+      } catch (error) {
+        // Not a standalone JSON object.
+      }
+    }
+  }
+
+  return found;
+}
+
+// --------------------------------------------------
+// PRODUCT PAGE LABEL EXTRACTION
+// --------------------------------------------------
+
+function extractProductLabels(html) {
+  const found = [];
+
+  const mainMatch = html.match(
+    /<main\b[^>]*>[\s\S]*?<\/main>/i
+  );
+
+  const productArea = mainMatch
+    ? mainMatch[0]
+    : html;
+
+  const text = productArea
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) =>
+      String.fromCharCode(parseInt(hex, 16))
+    )
+    .replace(/&#([0-9]+);/g, (_, dec) =>
+      String.fromCharCode(parseInt(dec, 10))
+    )
+    .replace(/\s+/g, " ");
+
+  const patterns = [
+    {
+      field: "UPC",
+      regex: /\bUPC(?:\s*\/\s*EAN)?\s*[:#]?\s*([0-9][0-9\s-]{6,16})/gi
+    },
+    {
+      field: "EAN",
+      regex: /\bEAN(?:\s*[- ]?\s*13)?\s*[:#]?\s*([0-9][0-9\s-]{6,16})/gi
+    },
+    {
+      field: "GTIN",
+      regex: /\bGTIN(?:\s*[- ]?\s*(?:8|12|13|14))?\s*[:#]?\s*([0-9][0-9\s-]{6,16})/gi
+    },
+    {
+      field: "GTIN",
+      regex: /\bGlobal Trade Identification Number\s*[:#]?\s*([0-9][0-9\s-]{6,16})/gi
+    },
+    {
+      field: "BARCODE",
+      regex: /\bBARCODE\s*[:#]?\s*([0-9][0-9\s-]{6,16})/gi
+    },
+    {
+      field: "PRIMARY_BARCODE",
+      regex: /\bPRIMARY[_\s-]*BARCODE\s*[:#]?\s*([0-9][0-9\s-]{6,16})/gi
+    }
+  ];
+
+  for (const pattern of patterns) {
+    let match;
+
+    while ((match = pattern.regex.exec(text)) !== null) {
+      addIdentifier(
+        found,
+        match[1],
+        pattern.field,
+        "Labeled product page text"
+      );
+    }
+  }
+
+  return found;
+}
+
+// --------------------------------------------------
+// AMAZON PRODUCT DETAILS TABLE EXTRACTION
+// --------------------------------------------------
+
+function extractAmazonDetails(html) {
+  const found = [];
+
+  const patterns = [
+    {
+      field: "UPC",
+      regex: /(?:UPC|Product\s*UPC)<\/th>\s*<td[^>]*>\s*([0-9][0-9\s-]{6,16})/gi
+    },
+    {
+      field: "EAN",
+      regex: /(?:EAN|Product\s*EAN)<\/th>\s*<td[^>]*>\s*([0-9][0-9\s-]{6,16})/gi
+    },
+    {
+      field: "GTIN",
+      regex: /Global Trade Identification Number<\/th>\s*<td[^>]*>\s*([0-9][0-9\s-]{6,16})/gi
+    }
+  ];
+
+  for (const pattern of patterns) {
+    let match;
+
+    while ((match = pattern.regex.exec(html)) !== null) {
+      addIdentifier(
+        found,
+        match[1],
+        pattern.field,
+        "Amazon product details table"
+      );
+    }
+  }
+
+  return found;
+}
           "Embedded product object"
         );
       }
@@ -1207,3 +1309,4 @@ module.exports = async (req, res) => {
     note: "Different UPCs do not by themselves prove that products are different. Select one identifier from each side; the app can then compare the product-page details using AI."
   });
 };
+        
