@@ -307,7 +307,6 @@ function extractEmbeddedJson(html) {
 
   return found;
 }
-          }
 
 // --------------------------------------------------
 // PRODUCT PAGE LABEL EXTRACTION
