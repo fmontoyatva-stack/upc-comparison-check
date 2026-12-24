@@ -226,7 +226,7 @@ function extractProductRecords(data, found, depth = 0) {
             found,
             item,
             field,
-            "Embedded product object"
+            ""
           );
         }
       } else if (value !== undefined) {
@@ -355,11 +355,13 @@ function extractProductLabels(html) {
         found,
         match[1],
         pattern.field,
-        "Labeled product page text"
+        "Amazon product details table"
       );
     }
   }
 
+  return found;
+}
   return found;
 }
 
