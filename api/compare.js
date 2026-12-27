@@ -304,6 +304,16 @@ function extractEmbeddedJson(html) {
       }
     }
   }
+module.exports = async (req, res) => {
+  if (req.method !== "POST") {
+    return send(res, 405, {
+      error: "Use POST with amazon, secondary and secondaryType."
+    });
+  }
 
+  let body = req.body || {};
+
+  // Keep the rest of your existing API handler code here.
+};
   return found;
 }
