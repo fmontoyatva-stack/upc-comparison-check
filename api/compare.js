@@ -943,6 +943,7 @@ async function callAI(provider, prompt) {
     text = payload.choices?.[0]?.message?.content || "";
 
   
+
   } else if (provider === "gemini") {
     const key = process.env.GEMINI_API_KEY_UPC;
 
@@ -960,11 +961,7 @@ async function callAI(provider, prompt) {
     const requestBody = {
       contents: [
         {
-          parts: [
-            {
-              text: prompt
-            }
-          ]
+          parts: [{ text: prompt }]
         }
       ],
       generationConfig: {
@@ -976,20 +973,20 @@ async function callAI(provider, prompt) {
     };
 
     const MAX_ATTEMPTS = 2;
-    const REQUEST_TIMEOUT = 35000;
+    const REQUEST_TIMEOUT = 75000;
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       const controller = new AbortController();
-
       const timer = setTimeout(
         () => controller.abort(),
         REQUEST_TIMEOUT
       );
 
       const startedAt = Date.now();
+      let geminiResponse = null;
 
       try {
-        response = await fetch(endpoint, {
+        geminiResponse = await fetch(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -999,12 +996,14 @@ async function callAI(provider, prompt) {
           signal: controller.signal
         });
 
-        const rawResponse = await response.text();
+        const rawResponse = await geminiResponse.text();
+
+        let geminiPayload;
 
         try {
-          payload = JSON.parse(rawResponse);
-        } catch (parseError) {
-          payload = {
+          geminiPayload = JSON.parse(rawResponse);
+        } catch {
+          geminiPayload = {
             error: {
               message: rawResponse.slice(0, 1000)
             }
@@ -1013,7 +1012,10 @@ async function callAI(provider, prompt) {
 
         const elapsed = Date.now() - startedAt;
 
-        if (response.ok) {
+        if (geminiResponse.ok) {
+          response = geminiResponse;
+          payload = geminiPayload;
+
           text =
             payload.candidates?.[0]?.content?.parts
               ?.map(part => part.text || "")
@@ -1022,17 +1024,17 @@ async function callAI(provider, prompt) {
           console.log("[UPC Compare] Gemini success:", {
             model,
             attempt,
-            httpStatus: response.status,
+            httpStatus: geminiResponse.status,
             durationMs: elapsed
           });
 
           break;
         }
 
-        const status = response.status;
+        const status = geminiResponse.status;
 
         const message =
-          payload?.error?.message ||
+          geminiPayload?.error?.message ||
           `Gemini returned HTTP ${status}.`;
 
         console.error("[UPC Compare] Gemini API error:", {
@@ -1043,19 +1045,17 @@ async function callAI(provider, prompt) {
           message: message.slice(0, 1000)
         });
 
-        // Quota and rate-limit errors should not be retried.
         if (status === 429) {
           throw new Error(
             `Gemini quota/rate limit (HTTP 429): ${message}`
           );
         }
 
-        // Retry temporary Google server errors once.
         if (
-          [502, 503, 504].includes(status) &&
+          [500, 502, 503, 504].includes(status) &&
           attempt < MAX_ATTEMPTS
         ) {
-          await new Promise(resolve => setTimeout(resolve, 1500));
+          await new Promise(resolve => setTimeout(resolve, 2000));
           continue;
         }
 
@@ -1066,8 +1066,8 @@ async function callAI(provider, prompt) {
       } catch (error) {
         const elapsed = Date.now() - startedAt;
 
-        // Do not retry errors that already have an HTTP response.
-        if (response) {
+        // If Google returned an HTTP response, preserve its actual error.
+        if (geminiResponse !== null) {
           throw error;
         }
 
@@ -1083,19 +1083,29 @@ async function callAI(provider, prompt) {
         });
 
         if (attempt < MAX_ATTEMPTS) {
-          await new Promise(resolve => setTimeout(resolve, 1500));
+          console.log(
+            "[UPC Compare] Retrying Gemini request..."
+          );
+
+          await new Promise(resolve => setTimeout(resolve, 2000));
           continue;
         }
 
         throw new Error(
           timedOut
-            ? "Gemini request timed out after 35 seconds. Google may be experiencing high demand."
+            ? "Gemini request timed out after 75 seconds on both attempts. Google may be experiencing high demand or network delays."
             : `Could not connect to Gemini API: ${error.message}`
         );
 
       } finally {
         clearTimeout(timer);
       }
+    }
+
+    if (!text || !text.trim()) {
+      throw new Error(
+        "Gemini returned an empty response. Please try again."
+      );
     }
 
   } else if (provider === "claude") {
