@@ -1111,7 +1111,7 @@ async function callAI(provider, prompt) {
     const key = process.env.GEMINI_API_KEY_UPC;
 
     if (!key) {
-      throw new Error("GEMINI_API_KEY is not configured in Vercel Environment Variables.");
+throw new Error("GEMINI_API_KEY is not configured in Vercel Environment Variables.");
     }
 
     response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent", {
@@ -1132,9 +1132,8 @@ async function callAI(provider, prompt) {
   } else if (provider === "claude") {
     const key = process.env.ANTHROPIC_API_KEY_UPC;
 
-    if (!key) {
-      throw new Error("ANTHROPIC_API_KEY is not configured in Vercel Environment Variables.");
-    }
+    if (!key) {throw new Error("ANTHROPIC_API_KEY_UPC is not configured in Vercel Environment Variables.");
+              }
 
     response = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
